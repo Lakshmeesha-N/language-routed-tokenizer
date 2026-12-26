@@ -53,7 +53,7 @@ def load_kannada_lines(path: str, start_line: int, num_lines: int, max_len: int,
             if kept >= num_lines:
                 break
 
-    end_line = start_line + (seen - start_line)
+    end_line = seen
     print(f"[DATA] Kannada: kept={kept}, empty={skipped_empty}, >{max_len}={skipped_long}, end_line={end_line}")
     return texts, end_line
 
@@ -121,7 +121,7 @@ def main():
     parser.add_argument("--out-dir", default=paths.tokenized_dir)
     parser.add_argument("--out-file", default=None)
     parser.add_argument("--kn-corpus", default=paths.sangraha_path)
-    parser.add_argument("--kn-start", type=int, default=1_000_000)
+    parser.add_argument("--kn-start", type=int, default=0)
     parser.add_argument("--kn-lines", type=int, default=200_000)
     parser.add_argument("--en-lines", type=int, default=400_000)
     parser.add_argument("--max-len", type=int, default=512)
@@ -137,6 +137,11 @@ def main():
         kn, kn_end = load_kannada_lines(args.kn_corpus, args.kn_start, args.kn_lines, args.max_len, tok)
         en = load_english_streaming(paths.hf_english_dataset, paths.hf_english_split, args.en_lines, args.max_len, tok)
         n = min(len(kn), len(en))
+        if n == 0:
+            raise RuntimeError(
+                f"Cannot build balanced dataset: kn={len(kn)}, en={len(en)}. "
+                f"Check --kn-start (currently {args.kn_start}) and --kn-corpus ({args.kn_corpus})."
+            )
         examples = (
             [{"ids": i, "tags": t, "source": "kannada"} for i, t in kn[:n]]
             + [{"ids": i, "tags": t, "source": "english"} for i, t in en[:n]]
