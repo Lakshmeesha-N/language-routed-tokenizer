@@ -162,15 +162,22 @@ def main():
     parser.add_argument("--vocab-size", type=int, default=24000)
     parser.add_argument("--max-sentence-length", type=int, default=4192)
     parser.add_argument("--held-out-size", type=int, default=5000)
+    parser.add_argument("--force", action="store_true", help="Retrain even if model already exists")
     args = parser.parse_args()
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    model_prefix = os.path.join(args.out_dir, "kannada_k1_tokenizer")
+    model_path = f"{model_prefix}.model"
+
+    if not args.force and os.path.exists(model_path) and os.path.getsize(model_path) > 0:
+        _log(f"[SKIP] Existing K1 tokenizer found -> {model_path}. Using it (pass --force to retrain).")
+        return
 
     if not os.path.exists(args.sangraha):
         raise FileNotFoundError(f"Sangraha source file not found: {args.sangraha}")
 
-    os.makedirs(args.out_dir, exist_ok=True)
     merged_path = os.path.join(args.out_dir, "kannada_merged_clean.txt")
     sample_path = os.path.join(args.out_dir, "kannada_sample.txt")
-    model_prefix = os.path.join(args.out_dir, "kannada_k1_tokenizer")
 
     sources = [args.sangraha, args.wiki]
     merge_and_dedupe(sources, merged_path)

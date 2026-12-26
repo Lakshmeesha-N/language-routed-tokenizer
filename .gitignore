@@ -5,5 +5,3 @@ data/
 checkpoints/
 logs/
 *.pt
-*.model
-*.vocab
