@@ -49,6 +49,7 @@ class KannadaBertTokenizer:
     def __init__(self, bert_model_name: str = "bert-base-cased", k1_model_path: str | None = None):
         k1_path = _resolve_k1_model_path(k1_model_path or "")
         self.bert_tok = AutoTokenizer.from_pretrained(bert_model_name)
+        self.bert_tok.model_max_length = 10**9  # avoid >512 warning; pretokenize filters length
         self.eos_token_id = _add_eos_token(self.bert_tok)
         self.pad_token_id = self.bert_tok.pad_token_id
 

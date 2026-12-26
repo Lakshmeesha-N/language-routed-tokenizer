@@ -22,6 +22,8 @@ class TransformerTrunk(nn.Module):
             n_embd=d_model,
             n_positions=max_seq_len,
             vocab_size=1,  # dummy; wte is removed below
+            bos_token_id=None,
+            eos_token_id=None,
         )
         self.model = GPT2Model(gpt2_config)
         self.model.wte = None
