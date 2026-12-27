@@ -176,7 +176,7 @@ def main():
 
     steps_per_epoch = max(1, math.ceil(len(train_loader) / t_cfg.grad_accum_steps))
     total_steps = max(1, steps_per_epoch * t_cfg.epochs)
-    warmup_steps = min(t_cfg.warmup_steps, max(1, int(total_steps * t_cfg.warmup_ratio)))
+    warmup_steps = t_cfg.warmup_steps
     if accelerator.is_main_process:
         print(f"[SCHED] total_steps={total_steps} warmup_steps={warmup_steps} steps_per_epoch={steps_per_epoch}")
     scheduler = accelerator.prepare(
