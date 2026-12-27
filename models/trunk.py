@@ -14,6 +14,7 @@ class TransformerTrunk(nn.Module):
         n_head: int = 8,
         d_model: int = 512,
         max_seq_len: int = 512,
+        dropout: float = 0.1,
     ):
         super().__init__()
         gpt2_config = GPT2Config(
@@ -21,6 +22,9 @@ class TransformerTrunk(nn.Module):
             n_head=n_head,
             n_embd=d_model,
             n_positions=max_seq_len,
+            resid_pdrop=dropout,
+            embd_pdrop=dropout,
+            attn_pdrop=dropout,
             vocab_size=1,  # dummy; wte is removed below
             bos_token_id=None,
             eos_token_id=None,

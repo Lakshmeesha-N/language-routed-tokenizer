@@ -7,11 +7,13 @@ from dataclasses import dataclass, field
 class TrainConfig:
     run_name: str = "routed_bert_k1"
     epochs: int = 2
-    target_tokens: int = 512
+    target_tokens: int = 2048
     max_seq_len: int = 512
-    learning_rate: float = 2e-5
-    warmup_steps: int = 600
-    grad_accum_steps: int = 4
+    learning_rate: float = 1e-5
+    weight_decay: float = 0.1
+    warmup_ratio: float = 0.05
+    warmup_steps: int = 200
+    grad_accum_steps: int = 8
     max_grad_norm: float = 1.0
 
     val_split: float = 0.05

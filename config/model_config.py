@@ -14,6 +14,7 @@ class ModelConfig:
     n_layer: int = 6
     n_head: int = 8
     max_seq_len: int = 512
+    dropout: float = 0.1
     dtype: str = "float32"
 
     # Initialization stds

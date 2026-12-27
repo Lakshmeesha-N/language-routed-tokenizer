@@ -42,6 +42,7 @@ class KannadaBertModel(nn.Module):
             n_head=cfg.n_head,
             d_model=cfg.hidden_dim,
             max_seq_len=cfg.max_seq_len,
+            dropout=cfg.dropout,
         )
         self.output_head = KannadaBertOutputHead(
             bert_vocab_size=bert_vocab_size,
@@ -136,6 +137,7 @@ class BaselineBertModel(nn.Module):
             n_head=cfg.n_head,
             d_model=cfg.hidden_dim,
             max_seq_len=cfg.max_seq_len,
+            dropout=cfg.dropout,
         )
 
         self.output_head = nn.Linear(cfg.hidden_dim, bert_vocab_size, bias=False, dtype=torch_dtype)

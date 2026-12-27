@@ -124,7 +124,12 @@ def main():
     trainable_params = [p for p in model.parameters() if p.requires_grad]
 
     if accelerator.is_main_process:
-        print(f"[RUN] name={t_cfg.run_name} variant={args.variant} params={total_params:,}")
+        print(
+            f"[RUN] name={t_cfg.run_name} variant={args.variant} params={total_params:,} | "
+            f"target_tokens={t_cfg.target_tokens} grad_accum={t_cfg.grad_accum_steps} "
+            f"lr={t_cfg.learning_rate:.1e} wd={t_cfg.weight_decay} dropout={m_cfg.dropout} "
+            f"clip={t_cfg.max_grad_norm}"
+        )
 
     # ---- Data ----
     raw_data = torch.load(args.tokenized_file)
@@ -162,13 +167,20 @@ def main():
         else None
     )
 
-    optimizer = torch.optim.AdamW([{"params": trainable_params, "lr": t_cfg.learning_rate}], foreach=False)
+    optimizer = torch.optim.AdamW(
+        [{"params": trainable_params, "lr": t_cfg.learning_rate}],
+        weight_decay=t_cfg.weight_decay,
+        foreach=False,
+    )
     model, optimizer, train_loader = accelerator.prepare(model, optimizer, train_loader)
 
     steps_per_epoch = max(1, math.ceil(len(train_loader) / t_cfg.grad_accum_steps))
     total_steps = max(1, steps_per_epoch * t_cfg.epochs)
+    warmup_steps = min(t_cfg.warmup_steps, max(1, int(total_steps * t_cfg.warmup_ratio)))
+    if accelerator.is_main_process:
+        print(f"[SCHED] total_steps={total_steps} warmup_steps={warmup_steps} steps_per_epoch={steps_per_epoch}")
     scheduler = accelerator.prepare(
-        get_cosine_schedule_with_warmup(optimizer, num_warmup_steps=t_cfg.warmup_steps, num_training_steps=total_steps)
+        get_cosine_schedule_with_warmup(optimizer, num_warmup_steps=warmup_steps, num_training_steps=total_steps)
     )
 
     global_step = load_checkpoint(
