@@ -18,11 +18,12 @@ class TrainConfig:
     val_split: float = 0.05
     seed: int = 42
 
-    log_every: int = 10
-    eval_every: int = 100
-    save_every: int = 500
+    log_every: int = 50
+    eval_every: int = 2000
+    eval_max_batches: int = 50
+    save_every: int = 2000
     keep_last_n_ckpts: int = 1
-    preview_every_steps: int = 500
+    preview_every_steps: int = 2000
 
     use_torch_compile: bool = False
     num_workers: int = 2

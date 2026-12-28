@@ -117,8 +117,8 @@ def compute_batch_metrics(
 
 
 @torch.no_grad()
-def evaluate_loader(model, loader, variant: str, device) -> dict[str, float]:
-    """Run full validation pass and aggregate token-weighted metrics."""
+def evaluate_loader(model, loader, variant: str, device, max_batches: int | None = None) -> dict[str, float]:
+    """Run validation pass (optionally capped at max_batches) and aggregate metrics."""
     was_training = model.training
     model.eval()
 
@@ -129,7 +129,9 @@ def evaluate_loader(model, loader, variant: str, device) -> dict[str, float]:
         totals[key] = totals.get(key, 0.0) + val * weight
         counts[key] = counts.get(key, 0.0) + weight
 
-    for batch in loader:
+    for batch_idx, batch in enumerate(loader):
+        if max_batches is not None and batch_idx >= max_batches:
+            break
         input_ids = batch["input_ids"].to(device)
         input_tags = batch["input_tags"].to(device)
         target_ids = batch["target_ids"].to(device)

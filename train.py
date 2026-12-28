@@ -161,11 +161,18 @@ def main():
         loader_kwargs["prefetch_factor"] = 4
 
     train_loader = DataLoader(PreTokenizedDataset(train_examples), **loader_kwargs)
-    val_loader = (
-        DataLoader(PreTokenizedDataset(val_examples), batch_size=16, shuffle=False, collate_fn=collate_fn)
-        if val_examples
-        else None
-    )
+    if val_examples:
+        val_sampler = TokenBudgetBatchSampler(
+            [ex["length"] for ex in val_examples],
+            target_tokens=t_cfg.target_tokens,
+            shuffle=False,
+            seed=t_cfg.seed,
+            num_replicas=1,
+            rank=0,
+        )
+        val_loader = DataLoader(PreTokenizedDataset(val_examples), batch_sampler=val_sampler, collate_fn=collate_fn)
+    else:
+        val_loader = None
 
     optimizer = torch.optim.AdamW(
         [{"params": trainable_params, "lr": t_cfg.learning_rate}],
@@ -308,7 +315,11 @@ def main():
                 if val_loader is not None and global_step > 0 and global_step % t_cfg.eval_every == 0:
                     if accelerator.is_main_process:
                         last_val_metrics = evaluate_loader(
-                            accelerator.unwrap_model(model), val_loader, args.variant, accelerator.device
+                            accelerator.unwrap_model(model),
+                            val_loader,
+                            args.variant,
+                            accelerator.device,
+                            max_batches=t_cfg.eval_max_batches,
                         )
                         last_val_metrics["elapsed_sec"] = time.time() - run_start_t
                         if last_val_metrics.get("lm_loss", float("inf")) < best_val_loss:
@@ -329,6 +340,7 @@ def main():
                                 else ""
                             )
                         )
+                    safe_barrier(accelerator, tag=f"val-{global_step}")
 
                 if global_step > 0 and global_step % t_cfg.save_every == 0:
                     save_checkpoint(
@@ -342,6 +354,7 @@ def main():
                         variant=args.variant,
                         keep_last_n=t_cfg.keep_last_n_ckpts,
                     )
+                    safe_barrier(accelerator, tag=f"save-{global_step}")
 
                 global_step += 1
                 if global_step % 20 == 0:
