@@ -165,7 +165,7 @@ def main():
         val_sampler = TokenBudgetBatchSampler(
             [ex["length"] for ex in val_examples],
             target_tokens=t_cfg.target_tokens,
-            shuffle=False,
+            shuffle=True,
             seed=t_cfg.seed,
             num_replicas=1,
             rank=0,
@@ -331,10 +331,10 @@ def main():
                             f"ppl={last_val_metrics.get('ppl', 0):.2f} "
                             f"acc={last_val_metrics.get('token_acc', 0):.2%} "
                             f"top5={last_val_metrics.get('top5_acc', 0):.2%} "
-                            f"| en_ppl={last_val_metrics.get('en_ppl', 0):.2f} "
-                            f"kn_ppl={last_val_metrics.get('kn_ppl', 0):.2f}"
+                            f"| en(loss={last_val_metrics.get('en_loss', 0):.4f} ppl={last_val_metrics.get('en_ppl', 0):.2f} acc={last_val_metrics.get('en_acc', 0):.2%}) "
+                            f"kn(loss={last_val_metrics.get('kn_loss', 0):.4f} ppl={last_val_metrics.get('kn_ppl', 0):.2f} acc={last_val_metrics.get('kn_acc', 0):.2%})"
                             + (
-                                f" r_acc={last_val_metrics.get('router_acc', 0):.2%} "
+                                f" | r_acc={last_val_metrics.get('router_acc', 0):.2%} "
                                 f"sw_acc={last_val_metrics.get('switch_acc', 0):.2%}"
                                 if args.variant == "routed"
                                 else ""

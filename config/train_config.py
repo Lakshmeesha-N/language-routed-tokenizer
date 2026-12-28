@@ -12,7 +12,7 @@ class TrainConfig:
     learning_rate: float = 2e-5
     weight_decay: float = 0.01
     warmup_steps: int = 600
-    grad_accum_steps: int = 4
+    grad_accum_steps: int = 8
     max_grad_norm: float = 1.0
 
     val_split: float = 0.05
