@@ -331,10 +331,10 @@ def main():
                             f"ppl={last_val_metrics.get('ppl', 0):.2f} "
                             f"acc={last_val_metrics.get('token_acc', 0):.2%} "
                             f"top5={last_val_metrics.get('top5_acc', 0):.2%} "
+                            f"| en_ppl={last_val_metrics.get('en_ppl', 0):.2f} "
+                            f"kn_ppl={last_val_metrics.get('kn_ppl', 0):.2f}"
                             + (
-                                f"| en_ppl={last_val_metrics.get('en_ppl', 0):.2f} "
-                                f"kn_ppl={last_val_metrics.get('kn_ppl', 0):.2f} "
-                                f"r_acc={last_val_metrics.get('router_acc', 0):.2%} "
+                                f" r_acc={last_val_metrics.get('router_acc', 0):.2%} "
                                 f"sw_acc={last_val_metrics.get('switch_acc', 0):.2%}"
                                 if args.variant == "routed"
                                 else ""

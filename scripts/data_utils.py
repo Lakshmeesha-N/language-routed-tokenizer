@@ -4,7 +4,7 @@ import random
 import torch
 from torch.utils.data import Dataset, Sampler
 
-from models.tokenizer import TAG_BERT
+from models.tokenizer import KANNADA_RANGE, TAG_BERT, TAG_K1
 
 
 def normalize_examples(
@@ -55,8 +55,14 @@ def normalize_examples(
             if routed_tok is None:
                 raise ValueError("routed_tok is required to convert routed examples for baseline")
             text = routed_tok.decode(ids, tags)
-            ids = routed_tok.bert_tok.encode(text, add_special_tokens=False)
-            tags = [TAG_BERT] * len(ids)
+            enc = routed_tok.bert_tok(
+                text, add_special_tokens=False, return_offsets_mapping=True
+            )
+            ids = enc["input_ids"]
+            tags = [
+                TAG_K1 if KANNADA_RANGE.search(text[s:e]) else TAG_BERT
+                for s, e in enc["offset_mapping"]
+            ]
             if not ids:
                 continue
 

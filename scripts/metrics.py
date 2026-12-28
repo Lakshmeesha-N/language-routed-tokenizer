@@ -43,6 +43,26 @@ def compute_batch_metrics(
         metrics["ppl"] = _safe_ppl(loss_val) or 0.0
         metrics["token_acc"] = correct / n_valid
         metrics["top5_acc"] = top5_correct / n_valid
+
+        is_k1 = target_tags == 1
+        en_mask = valid & (~is_k1)
+        kn_mask = valid & is_k1
+        if en_mask.any():
+            n_en = int(en_mask.sum().item())
+            en_loss = F.cross_entropy(logits[en_mask], target_ids[en_mask]).item()
+            en_ok = int((preds[en_mask] == target_ids[en_mask]).sum().item())
+            metrics["en_tokens"] = float(n_en)
+            metrics["en_loss"] = en_loss
+            metrics["en_ppl"] = _safe_ppl(en_loss) or 0.0
+            metrics["en_acc"] = en_ok / n_en
+        if kn_mask.any():
+            n_kn = int(kn_mask.sum().item())
+            kn_loss = F.cross_entropy(logits[kn_mask], target_ids[kn_mask]).item()
+            kn_ok = int((preds[kn_mask] == target_ids[kn_mask]).sum().item())
+            metrics["kn_tokens"] = float(n_kn)
+            metrics["kn_loss"] = kn_loss
+            metrics["kn_ppl"] = _safe_ppl(kn_loss) or 0.0
+            metrics["kn_acc"] = kn_ok / n_kn
         return metrics
 
     # Routed variant
