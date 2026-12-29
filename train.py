@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import gc
 import math
 import os
@@ -22,7 +23,7 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 import torch
 import torch.distributed as dist
 from accelerate import Accelerator
-from accelerate.utils import DataLoaderConfiguration, DistributedDataParallelKwargs
+from accelerate.utils import DistributedDataParallelKwargs
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 from transformers import get_cosine_schedule_with_warmup
@@ -91,8 +92,6 @@ def main():
     ckpt_dir = os.path.join(args.checkpoint_dir, t_cfg.run_name)
 
     accelerator = Accelerator(
-        gradient_accumulation_steps=t_cfg.grad_accum_steps,
-        dataloader_config=DataLoaderConfiguration(dispatch_batches=False, even_batches=False),
         kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=False)],
     )
 
@@ -180,7 +179,7 @@ def main():
         weight_decay=t_cfg.weight_decay,
         foreach=False,
     )
-    model, optimizer, train_loader = accelerator.prepare(model, optimizer, train_loader)
+    model, optimizer = accelerator.prepare(model, optimizer)
 
     steps_per_epoch = max(1, math.ceil(len(train_loader) / t_cfg.grad_accum_steps))
     total_steps = max(1, steps_per_epoch * t_cfg.epochs)
@@ -225,6 +224,7 @@ def main():
     last_grad_norm = 0.0
 
     try:
+        num_batches = len(train_loader)
         for epoch in range(t_cfg.epochs):
             pbar = tqdm(
                 train_loader,
@@ -232,11 +232,22 @@ def main():
                 unit="batch",
                 disable=not accelerator.is_main_process,
             )
-            for batch in pbar:
+            for batch_idx, batch in enumerate(pbar):
+                batch = {
+                    k: v.to(accelerator.device, non_blocking=True) if torch.is_tensor(v) else v
+                    for k, v in batch.items()
+                }
+                is_last_batch = batch_idx == num_batches - 1
+                sync_now = ((batch_idx + 1) % t_cfg.grad_accum_steps == 0) or is_last_batch
+                accum_ctx = (
+                    model.no_sync()
+                    if (accelerator.use_distributed and not sync_now)
+                    else contextlib.nullcontext()
+                )
                 local_oom = False
                 output = lm_loss = router_loss = total_loss = None
                 try:
-                    with accelerator.accumulate(model):
+                    with accum_ctx:
                         output = model(
                             batch["input_ids"],
                             batch["input_tags"],
@@ -249,7 +260,7 @@ def main():
                             batch["target_tags"],
                             router_loss_weight=m_cfg.router_loss_weight,
                         )
-                        accelerator.backward(total_loss)
+                        accelerator.backward(total_loss / t_cfg.grad_accum_steps)
                 except Exception as e:
                     local_oom = True
                     if accelerator.is_main_process:
@@ -264,7 +275,7 @@ def main():
                     sched_step += 1
                     continue
 
-                if accelerator.sync_gradients:
+                if sync_now:
                     gn = accelerator.clip_grad_norm_(trainable_params, t_cfg.max_grad_norm)
                     last_grad_norm = float(gn.item()) if torch.is_tensor(gn) else float(gn)
                     optimizer.step()
