@@ -111,7 +111,7 @@ def main():
             eos_token_id=tok.eos_token_id,
         )
     else:
-        tok = BaselineBertTokenizer(bert_model_name=paths.bert_model_name)
+        tok = BaselineBertTokenizer(bert_model_name=paths.baseline_model_name)
         model = build_model(
             "baseline",
             bert_vocab_size=tok.bert_vocab_size,
@@ -138,6 +138,7 @@ def main():
         max_seq_len=t_cfg.max_seq_len,
         variant=args.variant,
         routed_tok=routed_tok,
+        baseline_tok=tok if args.variant == "baseline" else None,
     )
     train_examples, val_examples = split_train_val(all_examples, val_split=t_cfg.val_split, seed=t_cfg.seed)
 

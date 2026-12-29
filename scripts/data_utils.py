@@ -12,13 +12,14 @@ def normalize_examples(
     max_seq_len: int = 512,
     variant: str = "routed",
     routed_tok=None,
+    baseline_tok=None,
 ) -> list[dict]:
     """
     Normalize loaded .pt examples into [{"input_ids", "input_tags", "length"}].
 
-    For variant="baseline", if examples were pre-tokenized with the routed
-    tokenizer (containing K1 tags), they are decoded via `routed_tok` and
-    re-encoded using BERT alone so both models train on the exact same text.
+    For variant="baseline", examples pre-tokenized with `routed_tok` are decoded
+    and re-encoded using `baseline_tok` (e.g. Sarvam) so both models train on
+    the exact same underlying text.
     """
     ids_keys = ("input_ids", "ids", "tokens", "token_ids")
     tags_keys = ("input_tags", "tags", "tag_ids")
@@ -51,11 +52,11 @@ def normalize_examples(
         if torch.is_tensor(tags):
             tags = tags.tolist()
 
-        if variant == "baseline" and any(t == 1 for t in tags):
-            if routed_tok is None:
-                raise ValueError("routed_tok is required to convert routed examples for baseline")
+        if variant == "baseline":
+            if routed_tok is None or baseline_tok is None:
+                raise ValueError("routed_tok and baseline_tok are required to convert examples for baseline")
             text = routed_tok.decode(ids, tags)
-            enc = routed_tok.bert_tok(
+            enc = baseline_tok.bert_tok(
                 text, add_special_tokens=False, return_offsets_mapping=True
             )
             ids = enc["input_ids"]

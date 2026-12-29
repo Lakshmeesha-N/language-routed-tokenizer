@@ -138,11 +138,18 @@ class KannadaBertTokenizer:
 
 
 class BaselineBertTokenizer:
-    """Standard single-vocabulary BERT tokenizer (for the unrouted baseline model)."""
+    """Standard single-vocabulary baseline tokenizer (default: sarvamai/sarvam-1)."""
 
-    def __init__(self, bert_model_name: str = "bert-base-cased"):
+    def __init__(self, bert_model_name: str = "sarvamai/sarvam-1"):
         self.bert_tok = AutoTokenizer.from_pretrained(bert_model_name)
-        self.eos_token_id = _add_eos_token(self.bert_tok)
+        self.bert_tok.model_max_length = 10**9
+        self.eos_token_id = (
+            self.bert_tok.eos_token_id
+            if self.bert_tok.eos_token_id is not None
+            else _add_eos_token(self.bert_tok)
+        )
+        if self.bert_tok.pad_token_id is None:
+            self.bert_tok.pad_token = self.bert_tok.eos_token
         self.pad_token_id = self.bert_tok.pad_token_id
         self.bert_vocab_size = len(self.bert_tok)
 

@@ -73,7 +73,7 @@ def main():
             eos_token_id=tok.eos_token_id,
         )
     else:
-        tok = BaselineBertTokenizer(bert_model_name=paths.bert_model_name)
+        tok = BaselineBertTokenizer(bert_model_name=paths.baseline_model_name)
         model = build_model(
             "baseline",
             bert_vocab_size=tok.bert_vocab_size,
@@ -95,7 +95,12 @@ def main():
         routed_tok = tok if args.variant == "routed" else KannadaBertTokenizer(
             bert_model_name=paths.bert_model_name, k1_model_path=args.k1_model
         )
-        examples = normalize_examples(raw["examples"], variant=args.variant, routed_tok=routed_tok)
+        examples = normalize_examples(
+            raw["examples"],
+            variant=args.variant,
+            routed_tok=routed_tok,
+            baseline_tok=tok if args.variant == "baseline" else None,
+        )
         loader = DataLoader(
             PreTokenizedDataset(examples),
             batch_size=16,

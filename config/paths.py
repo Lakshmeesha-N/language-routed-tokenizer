@@ -6,8 +6,9 @@ from dataclasses import dataclass
 
 @dataclass
 class PathConfig:
-    # Base English tokenizer
+    # Base English tokenizer (for routed) & unified baseline tokenizer (Sarvam)
     bert_model_name: str = os.getenv("BERT_MODEL_NAME", "bert-base-cased")
+    baseline_model_name: str = os.getenv("BASELINE_MODEL_NAME", "sarvamai/sarvam-1")
 
     # Custom Kannada SentencePiece model (K1)
     k1_model_path: str = os.getenv(
