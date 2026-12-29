@@ -225,153 +225,173 @@ def main():
 
     try:
         num_batches = len(train_loader)
-        for epoch in range(t_cfg.epochs):
-            pbar = tqdm(
-                train_loader,
-                desc=f"epoch {epoch + 1}/{t_cfg.epochs}",
-                unit="batch",
-                disable=not accelerator.is_main_process,
-            )
-            for batch_idx, batch in enumerate(pbar):
-                batch = {
-                    k: v.to(accelerator.device, non_blocking=True) if torch.is_tensor(v) else v
-                    for k, v in batch.items()
-                }
-                is_last_batch = batch_idx == num_batches - 1
-                sync_now = ((batch_idx + 1) % t_cfg.grad_accum_steps == 0) or is_last_batch
-                accum_ctx = (
-                    model.no_sync()
-                    if (accelerator.use_distributed and not sync_now)
-                    else contextlib.nullcontext()
+        start_epoch = min(t_cfg.epochs, global_step // max(1, num_batches))
+        for epoch in range(start_epoch, t_cfg.epochs):
+            try:
+                pbar = tqdm(
+                    train_loader,
+                    desc=f"epoch {epoch + 1}/{t_cfg.epochs}",
+                    unit="batch",
+                    disable=not accelerator.is_main_process,
                 )
-                local_oom = False
-                output = lm_loss = router_loss = total_loss = None
-                try:
-                    with accum_ctx:
-                        output = model(
-                            batch["input_ids"],
-                            batch["input_tags"],
-                            attention_mask=batch["attention_mask"],
-                        )
-                        total_loss, lm_loss, router_loss = compute_loss_for_variant(
-                            args.variant,
-                            output,
-                            batch["target_ids"],
-                            batch["target_tags"],
-                            router_loss_weight=m_cfg.router_loss_weight,
-                        )
-                        accelerator.backward(total_loss / t_cfg.grad_accum_steps)
-                except Exception as e:
-                    local_oom = True
-                    if accelerator.is_main_process:
-                        print(f"[STEP-ERROR] step {global_step}: {type(e).__name__}: {e}")
-
-                if local_oom and ranks_agree_skip(accelerator, local_oom):
-                    optimizer.zero_grad(set_to_none=True)
-                    del output, lm_loss, router_loss, total_loss
-                    gc.collect()
-                    torch.cuda.empty_cache()
-                    global_step += 1
-                    sched_step += 1
-                    continue
-
-                if sync_now:
-                    gn = accelerator.clip_grad_norm_(trainable_params, t_cfg.max_grad_norm)
-                    last_grad_norm = float(gn.item()) if torch.is_tensor(gn) else float(gn)
-                    optimizer.step()
-                    if sched_step < total_steps:
-                        scheduler.step()
-                    sched_step += 1
-                    optimizer.zero_grad(set_to_none=True)
-
-                win_tokens += int((batch["target_ids"] != -100).sum().item())
-
-                if accelerator.is_main_process and global_step % t_cfg.log_every == 0:
-                    now = time.time()
-                    dt = max(now - win_start_t, 1e-6)
-                    bm = compute_batch_metrics(
-                        args.variant, output, batch["input_tags"], batch["target_ids"], batch["target_tags"]
+                for batch_idx, batch in enumerate(pbar):
+                    batch = {
+                        k: v.to(accelerator.device, non_blocking=True) if torch.is_tensor(v) else v
+                        for k, v in batch.items()
+                    }
+                    is_last_batch = batch_idx == num_batches - 1
+                    sync_now = ((batch_idx + 1) % t_cfg.grad_accum_steps == 0) or is_last_batch
+                    accum_ctx = (
+                        model.no_sync()
+                        if (accelerator.use_distributed and not sync_now)
+                        else contextlib.nullcontext()
                     )
-                    bm["total_loss"] = float(total_loss.item())
-                    bm["router_loss"] = float(router_loss.item())
-                    bm["lr"] = optimizer.param_groups[0]["lr"]
-                    bm["grad_norm"] = last_grad_norm
-                    bm["tokens_per_sec"] = win_tokens / dt
-                    bm["elapsed_sec"] = now - run_start_t
-                    bm["gpu_mem_mb"] = (
-                        torch.cuda.max_memory_allocated() / (1024 ** 2) if torch.cuda.is_available() else 0.0
-                    )
-                    logger.log_step(global_step, "train", bm, epoch=epoch + 1)
-                    win_start_t = now
-                    win_tokens = 0
-
-                    extra = (
-                        f" r_acc={bm.get('router_acc', 0):.2%} conf={bm.get('router_mean_conf', 0):.2f}"
-                        if args.variant == "routed"
-                        else ""
-                    )
-                    pbar.set_postfix(
-                        lm=f"{bm.get('lm_loss', 0.0):.3f}",
-                        ppl=f"{bm.get('ppl', 0.0):.1f}",
-                        acc=f"{bm.get('token_acc', 0.0):.2%}",
-                        tok_s=f"{bm['tokens_per_sec']:.0f}",
-                    )
-                    print(
-                        f"[step {global_step}] ep={epoch + 1} loss={bm['total_loss']:.4f} "
-                        f"lm={bm.get('lm_loss', 0):.4f} ppl={bm.get('ppl', 0):.2f} "
-                        f"acc={bm.get('token_acc', 0):.2%} top5={bm.get('top5_acc', 0):.2%}"
-                        f"{extra} | gnorm={last_grad_norm:.2f} lr={bm['lr']:.2e} "
-                        f"tok/s={bm['tokens_per_sec']:.0f} mem={bm['gpu_mem_mb']:.0f}MB"
-                    )
-
-                if val_loader is not None and global_step > 0 and global_step % t_cfg.eval_every == 0:
-                    if accelerator.is_main_process:
-                        last_val_metrics = evaluate_loader(
-                            accelerator.unwrap_model(model),
-                            val_loader,
-                            args.variant,
-                            accelerator.device,
-                            max_batches=t_cfg.eval_max_batches,
-                        )
-                        last_val_metrics["elapsed_sec"] = time.time() - run_start_t
-                        if last_val_metrics.get("lm_loss", float("inf")) < best_val_loss:
-                            best_val_loss = last_val_metrics["lm_loss"]
-                            best_val_step = global_step
-                        logger.log_step(global_step, "val", last_val_metrics, epoch=epoch + 1)
-                        print(
-                            f"\n[VAL @ step {global_step}] loss={last_val_metrics.get('lm_loss', 0):.4f} "
-                            f"ppl={last_val_metrics.get('ppl', 0):.2f} "
-                            f"acc={last_val_metrics.get('token_acc', 0):.2%} "
-                            f"top5={last_val_metrics.get('top5_acc', 0):.2%} "
-                            f"| en(loss={last_val_metrics.get('en_loss', 0):.4f} ppl={last_val_metrics.get('en_ppl', 0):.2f} acc={last_val_metrics.get('en_acc', 0):.2%}) "
-                            f"kn(loss={last_val_metrics.get('kn_loss', 0):.4f} ppl={last_val_metrics.get('kn_ppl', 0):.2f} acc={last_val_metrics.get('kn_acc', 0):.2%})"
-                            + (
-                                f" | r_acc={last_val_metrics.get('router_acc', 0):.2%} "
-                                f"sw_acc={last_val_metrics.get('switch_acc', 0):.2%}"
-                                if args.variant == "routed"
-                                else ""
+                    local_oom = False
+                    output = lm_loss = router_loss = total_loss = None
+                    try:
+                        with accum_ctx:
+                            output = model(
+                                batch["input_ids"],
+                                batch["input_tags"],
+                                attention_mask=batch["attention_mask"],
                             )
+                            total_loss, lm_loss, router_loss = compute_loss_for_variant(
+                                args.variant,
+                                output,
+                                batch["target_ids"],
+                                batch["target_tags"],
+                                router_loss_weight=m_cfg.router_loss_weight,
+                            )
+                            if not torch.isfinite(total_loss):
+                                raise FloatingPointError(f"Non-finite loss: {total_loss.item()}")
+                            accelerator.backward(total_loss / t_cfg.grad_accum_steps)
+                    except Exception as e:
+                        local_oom = True
+                        if accelerator.is_main_process:
+                            print(f"[STEP-ERROR] step {global_step}: {type(e).__name__}: {e}")
+
+                    if ranks_agree_skip(accelerator, local_oom):
+                        optimizer.zero_grad(set_to_none=True)
+                        del output, lm_loss, router_loss, total_loss
+                        gc.collect()
+                        torch.cuda.empty_cache()
+                        global_step += 1
+                        continue
+
+                    if sync_now:
+                        gn = accelerator.clip_grad_norm_(trainable_params, t_cfg.max_grad_norm)
+                        last_grad_norm = float(gn.item()) if torch.is_tensor(gn) else float(gn)
+                        optimizer.step()
+                        if sched_step < total_steps:
+                            scheduler.step()
+                        sched_step += 1
+                        optimizer.zero_grad(set_to_none=True)
+
+                    win_tokens += int((batch["target_ids"] != -100).sum().item())
+
+                    if accelerator.is_main_process and global_step % t_cfg.log_every == 0:
+                        now = time.time()
+                        dt = max(now - win_start_t, 1e-6)
+                        bm = compute_batch_metrics(
+                            args.variant, output, batch["input_tags"], batch["target_ids"], batch["target_tags"]
                         )
-                    safe_barrier(accelerator, tag=f"val-{global_step}")
+                        bm["total_loss"] = float(total_loss.item())
+                        bm["router_loss"] = float(router_loss.item())
+                        bm["lr"] = optimizer.param_groups[0]["lr"]
+                        bm["grad_norm"] = last_grad_norm
+                        bm["tokens_per_sec"] = win_tokens / dt
+                        bm["elapsed_sec"] = now - run_start_t
+                        bm["gpu_mem_mb"] = (
+                            torch.cuda.max_memory_allocated() / (1024 ** 2) if torch.cuda.is_available() else 0.0
+                        )
+                        logger.log_step(global_step, "train", bm, epoch=epoch + 1)
+                        win_start_t = now
+                        win_tokens = 0
 
-                if global_step > 0 and global_step % t_cfg.save_every == 0:
-                    save_checkpoint(
-                        accelerator,
-                        model,
-                        optimizer,
-                        scheduler,
-                        global_step,
-                        args.tokenized_file,
-                        os.path.join(ckpt_dir, f"step{global_step}.pt"),
-                        variant=args.variant,
-                        keep_last_n=t_cfg.keep_last_n_ckpts,
-                    )
-                    safe_barrier(accelerator, tag=f"save-{global_step}")
+                        extra = (
+                            f" r_acc={bm.get('router_acc', 0):.2%} conf={bm.get('router_mean_conf', 0):.2f}"
+                            if args.variant == "routed"
+                            else ""
+                        )
+                        pbar.set_postfix(
+                            lm=f"{bm.get('lm_loss', 0.0):.3f}",
+                            ppl=f"{bm.get('ppl', 0.0):.1f}",
+                            acc=f"{bm.get('token_acc', 0.0):.2%}",
+                            tok_s=f"{bm['tokens_per_sec']:.0f}",
+                        )
+                        print(
+                            f"[step {global_step}] ep={epoch + 1} loss={bm['total_loss']:.4f} "
+                            f"lm={bm.get('lm_loss', 0):.4f} ppl={bm.get('ppl', 0):.2f} "
+                            f"acc={bm.get('token_acc', 0):.2%} top5={bm.get('top5_acc', 0):.2%}"
+                            f"{extra} | gnorm={last_grad_norm:.2f} lr={bm['lr']:.2e} "
+                            f"tok/s={bm['tokens_per_sec']:.0f} mem={bm['gpu_mem_mb']:.0f}MB"
+                        )
 
-                global_step += 1
-                if global_step % 20 == 0:
-                    gc.collect()
-                    torch.cuda.empty_cache()
+                    if val_loader is not None and global_step > 0 and global_step % t_cfg.eval_every == 0:
+                        if accelerator.is_main_process:
+                            last_val_metrics = evaluate_loader(
+                                accelerator.unwrap_model(model),
+                                val_loader,
+                                args.variant,
+                                accelerator.device,
+                                max_batches=t_cfg.eval_max_batches,
+                            )
+                            last_val_metrics["elapsed_sec"] = time.time() - run_start_t
+                            if last_val_metrics.get("lm_loss", float("inf")) < best_val_loss:
+                                best_val_loss = last_val_metrics["lm_loss"]
+                                best_val_step = global_step
+                            logger.log_step(global_step, "val", last_val_metrics, epoch=epoch + 1)
+                            print(
+                                f"\n[VAL @ step {global_step}] loss={last_val_metrics.get('lm_loss', 0):.4f} "
+                                f"ppl={last_val_metrics.get('ppl', 0):.2f} "
+                                f"acc={last_val_metrics.get('token_acc', 0):.2%} "
+                                f"top5={last_val_metrics.get('top5_acc', 0):.2%} "
+                                f"| en(loss={last_val_metrics.get('en_loss', 0):.4f} ppl={last_val_metrics.get('en_ppl', 0):.2f} acc={last_val_metrics.get('en_acc', 0):.2%}) "
+                                f"kn(loss={last_val_metrics.get('kn_loss', 0):.4f} ppl={last_val_metrics.get('kn_ppl', 0):.2f} acc={last_val_metrics.get('kn_acc', 0):.2%})"
+                                + (
+                                    f" | r_acc={last_val_metrics.get('router_acc', 0):.2%} "
+                                    f"sw_acc={last_val_metrics.get('switch_acc', 0):.2%}"
+                                    if args.variant == "routed"
+                                    else ""
+                                )
+                            )
+                        safe_barrier(accelerator, tag=f"val-{global_step}")
+
+                    if global_step > 0 and global_step % t_cfg.save_every == 0:
+                        save_checkpoint(
+                            accelerator,
+                            model,
+                            optimizer,
+                            scheduler,
+                            global_step,
+                            args.tokenized_file,
+                            os.path.join(ckpt_dir, f"step{global_step}.pt"),
+                            variant=args.variant,
+                            keep_last_n=t_cfg.keep_last_n_ckpts,
+                        )
+                        safe_barrier(accelerator, tag=f"save-{global_step}")
+
+                    global_step += 1
+                    if global_step % 20 == 0:
+                        gc.collect()
+                        torch.cuda.empty_cache()
+            except Exception as epoch_err:
+                if accelerator.is_main_process:
+                    print(f"[EPOCH-ERROR] epoch {epoch + 1} failed: {type(epoch_err).__name__}: {epoch_err}")
+                optimizer.zero_grad(set_to_none=True)
+                gc.collect()
+                torch.cuda.empty_cache()
+                save_checkpoint(
+                    accelerator,
+                    model,
+                    optimizer,
+                    scheduler,
+                    global_step,
+                    args.tokenized_file,
+                    os.path.join(ckpt_dir, f"step{global_step}.pt"),
+                    variant=args.variant,
+                    keep_last_n=t_cfg.keep_last_n_ckpts,
+                )
 
             safe_barrier(accelerator, tag=f"epoch{epoch}-end")
     finally:
