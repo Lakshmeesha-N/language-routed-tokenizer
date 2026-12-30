@@ -186,7 +186,10 @@ Evaluated across isolated words, difficult Kannada words/dialogues, monolingual 
 | **Kannada Sentences** | 390 | **8.977** | 11.977 | 9.0 / 11 | 12.0 / 16 | **−25.0%** (`Ours`) |
 | **Mixed EN+KN Sentences** | 520 | 11.363 | **9.929** | 11.0 / 16 | 10.0 / 14 | +14.4% (`Sarvam`) |
 
-These results confirm that `tokenizer/kannada_k1_tokenizer.model` provides substantially stronger Kannada morphological compression than `sarvamai/sarvam-1`.
+These results confirm that `tokenizer/kannada_k1_tokenizer.model` provides substantially stronger Kannada morphological compression than `sarvamai/sarvam-1`. Across all Kannada evaluation splits—spanning isolated words, modern daily sentences, spoken dialects, and classical/literary dialogues—`K1` achieves a **19.1% to 39.2% reduction in Kannada token fertility** compared to `sarvamai/sarvam-1`:
+- **Lowest (best) fertility:** **1.460 tokens/word** vs. **2.400** on standard Kannada words (**39.2% reduction**).
+- **Mid-range:** **25.0% reduction** on 390 Kannada sentences (`8.977` vs. `11.977` tok/sentence) and **30.0% reduction** on 41 Kannada dialogues (`~2.00` vs. `2.865` tok/word).
+- **Highest (hardest) fertility:** **19.1% reduction** (`~3.77` vs. `4.662` tok/word) on dense, long classical/mythological Kannada sentences.
 
 ### Language Modeling Validation Summary
 
