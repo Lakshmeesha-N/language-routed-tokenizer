@@ -1,0 +1,395 @@
+# Script-Routed Dual-Vocabulary Language Modeling for Kannada–English
+
+**An empirical study comparing a script-routed dual-vocabulary decoder-only Transformer (`bert-base-cased` + custom Kannada SentencePiece `K1`) against a unified Indic-aware baseline (`sarvamai/sarvam-1`), alongside a cross-tokenizer fertility benchmark against Sarvam AI tokenizers.**
+
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
+![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.1.0-ee4c2c)
+![Transformers](https://img.shields.io/badge/Transformers-%E2%89%A54.40.0-ffd21e)
+![Accelerate](https://img.shields.io/badge/Accelerate-%E2%89%A50.30.0-blue)
+![License](https://img.shields.io/badge/License-TODO-lightgrey)
+
+---
+
+## Table of Contents
+
+- [Abstract](#abstract)
+- [Motivation and Background](#motivation-and-background)
+- [Research Question and Hypotheses](#research-question-and-hypotheses)
+- [Methodology](#methodology)
+  - [System Architecture](#system-architecture)
+  - [Data Pipeline](#data-pipeline)
+  - [Mathematical Formulation](#mathematical-formulation)
+  - [Hyperparameters and Training Environment](#hyperparameters-and-training-environment)
+- [Experimental Setup](#experimental-setup)
+- [Results](#results)
+  - [Tokenizer Fertility Benchmark](#tokenizer-fertility-benchmark)
+  - [Language Modeling Validation Summary](#language-modeling-validation-summary)
+  - [Side-by-Side Comparison Figures](#side-by-side-comparison-figures)
+  - [Baseline (`sarvamai/sarvam-1`) Individual Analysis](#baseline-sarvamaisarvam-1-individual-analysis)
+  - [Routed (`bert-base-cased` + `K1`) Individual Analysis](#routed-bert-base-cased--k1-individual-analysis)
+- [Analysis and Discussion](#analysis-and-discussion)
+- [Reproducibility](#reproducibility)
+- [Repository Structure](#repository-structure)
+- [Usage](#usage)
+- [Future Work](#future-work)
+- [Citation](#citation)
+- [License and Acknowledgements](#license-and-acknowledgements)
+
+---
+
+## Abstract
+
+Subword tokenizers trained primarily on Latin-script corpora suffer from severe vocabulary fragmentation or `[UNK]` collapse on Dravidian scripts such as Kannada (`U+0C80–U+0CFF`), whereas unified multilingual tokenizers inflate embedding and output-projection parameter counts and over-segment agglutinative Kannada morphology. We investigate **script-routed dual-vocabulary language modeling**: partitioning text by Unicode script so English/Latin tokens are handled by `bert-base-cased` ($|V_0| = 28{,}997$, $\text{tag}=0$) and Kannada tokens by our dedicated SentencePiece Unigram tokenizer `K1` stored in `tokenizer/kannada_k1_tokenizer.model` ($|V_1| = 24{,}000$, $\text{tag}=1$), sharing a 6-layer, 512-dimensional GPT-2 decoder trunk with language-specific embeddings, dual LM heads, and a detached linear router. In intrinsic tokenization benchmarks, `K1` achieves **39.2% lower Kannada word fertility** ($1.460$ vs. $2.400$ tokens/word) and **25.0% lower Kannada sentence fertility** ($8.977$ vs. $11.977$) than `sarvamai/sarvam-1`, while a `Qwen3-4B + K1` hybrid (`KannadaQwen`) reduces token count by **37.3%** on 2,500 Kannada corpus lines compared to `Sarvam 266k` ($1.617$ vs. $2.580$ tok/word). Under identical trunk capacity and 2-epoch DDP training against a unified `sarvamai/sarvam-1` baseline ($88.91\text{M}$ params), the routed model ($73.45\text{M}$ params) reduces parameters by **17.4%** and peak VRAM by **21.6%** ($1{,}948.38\text{ MB}$ vs. $2{,}485.95\text{ MB}$), reaches **94.12%** router accuracy, and improves English validation accuracy (**22.19%** vs. **20.64%**), while exhibiting higher per-token Kannada PPL (**1,154.26** vs. **153.67**) due to coarser `K1` token granularity and fewer gradient updates per language head.
+
+---
+
+## Motivation and Background
+
+Multilingual autoregressive language models face a fundamental tokenization trade-off:
+
+1. **Latin-centric tokenizers (`bert-base-cased`):** Lack Kannada Unicode coverage and collapse Kannada words into `[UNK]` tokens, producing degenerate low-loss `[UNK] -> [UNK]` predictions while failing to represent Kannada text.
+2. **Byte-level multilingual tokenizers (e.g., Qwen):** Eliminate `[UNK]` collapse via UTF-8 byte fallback, but require very large vocabularies ($\sim 151\text{k}$ tokens) and split Kannada into long byte-level sequences, increasing context consumption and attention cost.
+3. **Indic-aware unified tokenizers (`sarvamai/sarvam-1`, `Sarvam 266k`):** Provide native Kannada script coverage without `[UNK]` collapse, but share a single large embedding/output table ($68{,}096$ to $\sim 266\text{k}$ tokens) across all scripts and still over-segment Kannada words ($2.400$–$2.580$ tokens/word).
+
+This project tests whether **script-level modularization**—pairing a compact, high-compression Kannada tokenizer (`tokenizer/kannada_k1_tokenizer.model`) with an English tokenizer over a shared Transformer trunk—can improve token efficiency, reduce parameter count and VRAM, and maintain competitive bilingual modeling. **Note on scope:** Due to GPU compute constraints, this study is restricted to two languages (Kannada and English); extending the same routing mechanism to additional Indic scripts is left for future work.
+
+---
+
+## Research Question and Hypotheses
+
+**Research Question:** *Can a script-routed dual-vocabulary Transformer (`bert-base-cased` + `K1`, $73.45\text{M}$ params) match or outperform a unified Indic-aware baseline (`sarvamai/sarvam-1`, $88.91\text{M}$ params) in token efficiency, memory footprint, and bilingual next-token prediction under identical trunk architecture and training constraints?*
+
+- **Hypothesis $H_1$ (Tokenization Fertility):** A dedicated 24k SentencePiece Unigram Kannada tokenizer (`K1`) achieves substantially lower fertility (fewer tokens per word/sentence) on Kannada text than unified multilingual tokenizers (`sarvamai/sarvam-1` and `Sarvam 266k`). *(Supported: 25.0%–39.2% reduction.)*
+- **Hypothesis $H_2$ (Parameter & Memory Efficiency):** Partitioning into two compact vocabularies ($28{,}997 + 24{,}000 = 52{,}997$) reduces total model parameters and peak GPU memory relative to `sarvamai/sarvam-1` ($68{,}096$). *(Supported: −17.39% parameters, −21.62% peak VRAM.)*
+- **Hypothesis $H_3$ (Routing Learnability):** A linear classifier on detached trunk hidden states predicts the next token's script ($\text{EN}$ vs. $\text{KN}$) with $>90\%$ accuracy. *(Supported: 94.12% validation router accuracy.)*
+- **Hypothesis $H_4$ (Bilingual LM Parity):** Dual specialization improves per-language validation accuracy and perplexity over a unified head in 2 epochs. *(Supported for English accuracy: 22.19% vs. 20.64%; not supported for raw Kannada token PPL/accuracy due to coarser `K1` subwords and split head updates.)*
+
+---
+
+## Methodology
+
+### System Architecture
+
+Both variants share an identical 6-layer, 8-head, 512-dimensional decoder-only `TransformerTrunk` (`GPT2Model` with `wte=None`, `max_seq_len=512`, `dropout=0.1`) and differ only in tokenization, input embedding, and output projection:
+
+```text
+                       Input Text (English + Kannada)
+                                     │
+         ┌───────────────────────────┴───────────────────────────┐
+         ▼                                                       ▼
+  [Baseline Variant]                                     [Routed Variant]
+  sarvamai/sarvam-1                               Unicode Script Split (U+0C80–U+0CFF)
+  (|V| = 68,096)                                    ├── English/Other → bert-base-cased (tag=0, |V₀|=28,997)
+         │                                          └── Kannada       → K1 SentencePiece (tag=1, |V₁|=24,000)
+         ▼                                                       │
+  nn.Embedding(68096, 512)                                       ▼
+         │                                        Dual Embedding + Learned Language Tag Vectors
+         │                                        (bert_embedding + τ_EN) or (k1_embedding + τ_KN)
+         └───────────────────────────┬───────────────────────────┘
+                                     ▼
+                  Shared 6-Layer, 8-Head, d=512 GPT-2 Trunk
+                                     │
+         ┌───────────────────────────┴───────────────────────────┐
+         ▼                                                       ▼
+  [Baseline Output Head]                                [Routed Output Head]
+  Linear(512 → 68096)                             ├── bert_head: Linear(512 → 28,997)
+                                                  ├── k1_head:   Linear(512 → 24,000)
+                                                  └── router:    Linear(512 → 2) on detached h
+```
+
+### Data Pipeline
+
+1. **Corpora (`scripts/download_data.py`):**
+   - **English:** `HuggingFaceFW/fineweb` (`split="train"`), streamed via Hugging Face `datasets`.
+   - **Kannada:** `ai4bharat/sangraha` (`data_dir="verified/kan"`, `split="train"`).
+2. **Pre-tokenization (`scripts/pretokenize.py`):**
+   - `--mode balanced` tokenizes Kannada and English lines with `KannadaBertTokenizer`, discards empty sequences and sequences $>512$ tokens, truncates both languages to $n = \min(|\text{KN}|, |\text{EN}|)$ for exact 50/50 example balance, and shuffles with `seed=42`.
+3. **Identical-Text Baseline Conversion (`scripts/data_utils.py`):**
+   - `normalize_examples(..., variant="baseline")` decodes the exact pre-tokenized `.pt` examples via `KannadaBertTokenizer.decode()` and re-encodes them with `sarvamai/sarvam-1` (`return_offsets_mapping=True`), assigning per-token script tags (`TAG_K1=1` where `[\u0C80-\u0CFF]+` matches, else `TAG_BERT=0`) for apples-to-apples per-language evaluation.
+4. **Train/Validation Split:** Deterministic 95% train / 5% validation split (`val_split=0.05`, `seed=42`).
+
+### Mathematical Formulation
+
+For the **routed** model (`KannadaBertModel`), given token ID $x_t$ and script tag $s_t \in \{0, 1\}$ at position $t$:
+
+$$e_t = \begin{cases} E_{\text{BERT}}(x_t) + \tau_{\text{EN}}, & s_t = 0 \\ E_{\text{K1}}(x_t) + \tau_{\text{KN}}, & s_t = 1 \end{cases}$$
+
+where $\tau_{\text{EN}}, \tau_{\text{KN}} \in \mathbb{R}^{512}$ are learned language tag vectors (`tag_init_std=0.005`). Trunk hidden states $h_t = \text{Trunk}(e_{\le t})$ feed dual LM heads and a detached linear router (`detach_router=True`):
+
+$$z_t^{\text{EN}} = W_{\text{BERT}} h_t, \quad z_t^{\text{KN}} = W_{\text{K1}} h_t, \quad r_t = W_{\text{router}}\,\text{sg}(h_t) + b_{\text{router}}$$
+
+Training minimizes the token-weighted cross-entropy plus weighted router cross-entropy ($\lambda_r = 0.3$):
+
+$$\mathcal{L} = \frac{1}{|M|} \sum_{t \in M} \text{CE}\!\left(z_t^{(s_{t+1})},\, x_{t+1}\right) + \lambda_r \cdot \frac{1}{|M|} \sum_{t \in M} \text{CE}(r_t,\, s_{t+1})$$
+
+At inference (`predict_next_token`), if $\max_c \text{softmax}(r_t)_c \ge 0.8$ (`confidence_threshold=0.8`), generation hard-routes to the predicted language head; otherwise, it selects $\arg\max$ over concatenated logits $[z_t^{\text{EN}};\, z_t^{\text{KN}}]$.
+
+For the **baseline** model (`BaselineBertModel`), $e_t = E_{\text{sarvam}}(x_t)$, $z_t = W_{\text{sarvam}} h_t$, and $\mathcal{L} = \text{CE}(z_t, x_{t+1})$.
+
+### Hyperparameters and Training Environment
+
+| Component | Configuration | Source |
+|---|---|---|
+| Trunk | 6 layers, 8 heads, $d_{\text{model}} = 512$, `max_seq_len = 512`, `dropout = 0.1` | `config/model_config.py` |
+| Initialization | `bert_init_std=0.02`, `k1_init_std=0.02`, `tag_init_std=0.005`, `router_init_std=0.02` | `config/model_config.py` |
+| Optimizer | `AdamW`, $\text{lr} = 2\times 10^{-5}$, `weight_decay = 0.01`, `max_grad_norm = 1.0` | `config/train_config.py`, `train.py` |
+| LR Schedule | Cosine decay with linear warmup (`warmup_steps = 600`) | `train.py` |
+| Batching | `TokenBudgetBatchSampler` (`target_tokens = 512`, `grad_accum_steps = 8`) | `config/train_config.py`, `scripts/data_utils.py` |
+| Epochs & Split | `epochs = 2`, `val_split = 0.05`, `seed = 42` | `config/train_config.py` |
+| Distributed | `accelerate` DDP, `2× NVIDIA Tesla T4 (16 GB)` on Kaggle, `mixed_precision = fp16` | `ds_config.yaml` |
+| Kannada Tokenizer | SentencePiece Unigram (`vocab_size = 24,000`), `tokenizer/kannada_k1_tokenizer.model` | `scripts/train_k1_tokenizer.py`, `config/paths.py` |
+
+---
+
+## Experimental Setup
+
+- **Baseline (`baseline_sarvam`):** `BaselineBertModel` with `sarvamai/sarvam-1` ($68{,}096$ vocab, native `</s>` EOS ID `2`, `pad_token = eos_token`), $88{,}907{,}776$ parameters.
+- **Routed (`routed_bert_k1`):** `KannadaBertModel` with `bert-base-cased` ($28{,}997$ vocab with `<eos>`) + `K1` ($24{,}000$ vocab), $73{,}448{,}450$ parameters.
+- **Metrics (`scripts/metrics.py`):** Overall and per-language LM loss, perplexity ($\exp(\min(\text{loss}, 20))$), Top-1/Top-5 token accuracy, router accuracy, code-switch boundary accuracy (`switch_acc` where $s_{t+1} \neq s_t$), and mean router confidence.
+- **Validation Schedule:** Mid-training validation every `2,000` steps (`eval_max_batches=50`, shuffled with `seed=42`); final full-set evaluation on $2{,}310{,}971$ tokens (baseline) and $2{,}451{,}163$ tokens (routed).
+- **Seeds & Variance:** Single-seed (`42`) run; multi-seed variance/confidence intervals are `TODO`.
+
+---
+
+## Results
+
+### Tokenizer Fertility Benchmark
+
+Evaluated across isolated words, difficult Kannada words/dialogues, monolingual sentences, mixed EN+KN sentences, and 2,500 corpus lines from `ai4bharat/sangraha` (curated splits stored in `data/fertility/` and runnable via `scripts/tokenizer_fertility.py`). Lower fertility (tokens per word/sentence) indicates higher compression efficiency.
+
+#### 1. `KannadaBertTokenizer` (`bert-base-cased` + `K1`) vs. `sarvamai/sarvam-1`
+
+| Benchmark Category | Samples | Ours (`BERT` / `K1`) Mean | `sarvamai/sarvam-1` Mean | Ours Median / p90 | Sarvam Median / p90 | Relative Reduction |
+|---|---:|---:|---:|---:|---:|---|
+| **English Words** | 100 | **2.290** | 2.840 | 1.0 / 6 | 2.0 / 5 | **−19.4%** (`Ours`) |
+| **Kannada Words** | 100 | **1.460** | 2.400 | 1.0 / 2 | 2.0 / 4 | **−39.2%** (`Ours`) |
+| **English Sentences** | 347 | **9.726** | 10.974 | 9.0 / 12 | 10.0 / 14 | **−11.4%** (`Ours`) |
+| **Kannada Sentences** | 390 | **8.977** | 11.977 | 9.0 / 11 | 12.0 / 16 | **−25.0%** (`Ours`) |
+| **Mixed EN+KN Sentences** | 520 | 11.363 | **9.929** | 11.0 / 16 | 10.0 / 14 | +14.4% (`Sarvam`) |
+
+#### 2. `KannadaQwen` (`Qwen/Qwen3-4B` + `K1`, `175,669` combined vocab) vs. `Sarvam 266k`
+
+| Benchmark Split | Sentences | Total Words | `KannadaQwen` Tokens (Fertility) | `Sarvam 266k` Tokens (Fertility) | Relative Reduction |
+|---|---:|---:|---:|---:|---|
+| **Kannada Corpus (`sangraha`)** | 2,500 | 65,432 | **105,815** (**1.617** tok/word) | 168,795 (2.580 tok/word) | **−37.3%** |
+| **Kannada Eval Set** | 355 | 1,934 | **3,238** (**1.674** tok/word) | 4,650 (2.404 tok/word) | **−30.4%** |
+| **Mixed EN+KN Sentences** | 373 | 2,185 | **2,953** (**1.351** tok/word) | 3,442 (1.575 tok/word) | **−14.2%** |
+| **English-Only Sentences** | 250 | 2,407 | **2,768** (**1.150** tok/word) | 2,804 (1.165 tok/word) | **−1.3%** |
+
+These results confirm that `tokenizer/kannada_k1_tokenizer.model` provides substantially stronger Kannada morphological compression than both `sarvamai/sarvam-1` and `Sarvam 266k`.
+
+### Language Modeling Validation Summary
+
+| Metric | Baseline (`baseline_sarvam`) | Routed (`routed_bert_k1`) | Delta (Routed − Baseline) | Winner |
+|---|---:|---:|---:|---|
+| **Total Parameters** | 88,907,776 | **73,448,450** | −15,459,326 (−17.39%) | **Routed** |
+| **Peak GPU Memory (MB)** | 2,485.95 | **1,948.38** | −537.57 (−21.62%) | **Routed** |
+| **Total Training Time (s)** | **16,337.44** (4.54 h) | 16,868.98 (4.69 h) | +531.54 (+3.25%) | **Baseline** |
+| **Final Step (2 epochs)** | 112,728 | 119,036 | +6,308 | — |
+| **Val Tokens Evaluated** | 2,310,971 | 2,451,163 | +140,192 | — |
+| **Val LM Loss** | **5.1451** | 6.0986 | +0.9535 | **Baseline** |
+| **Val Perplexity (PPL)** | **171.60** | 445.23 | +273.64 | **Baseline** |
+| **Val Top-1 Token Acc** | **19.57%** | 16.12% | −3.46 pp | **Baseline** |
+| **Val Top-5 Acc** | **36.62%** | 28.98% | −7.64 pp | **Baseline** |
+| **Val EN Loss / PPL** | **5.2279** / **186.41** | 5.4206 / 226.02 | +0.1927 / +39.61 | **Baseline** |
+| **Val EN Acc** | 20.64% | **22.19%** | **+1.56 pp** | **Routed** |
+| **Val KN Loss / PPL** | **5.0348** / **153.67** | 7.0512 / 1,154.26 | +2.0164 / +1,000.59 | **Baseline** |
+| **Val KN Acc** | **18.15%** | 7.58% | −10.58 pp | **Baseline** |
+| **Val Router Acc** | — | **94.12%** | — | — |
+| **Val Switch Boundary Acc** | — | **66.84%** | — | — |
+| **Val Router Mean Conf** | — | **93.42%** | — | — |
+
+### Side-by-Side Comparison Figures
+
+![Combined Training Dashboard](figures/figures_comparison/cmp06_dashboard.png)
+*Figure C6 (`cmp06_dashboard.png`): Full training and validation dashboard comparing `baseline_sarvam` and `routed_bert_k1` across LM loss, token accuracy, per-language loss, and per-language validation accuracy.*
+
+![Loss Comparison](figures/figures_comparison/cmp01_loss.png)
+*Figure C1 (`cmp01_loss.png`): Total/LM training loss, EN vs. KN loss trajectories, validation LM loss progression, and start-to-end loss reduction.*
+
+![Perplexity Comparison](figures/figures_comparison/cmp02_perplexity.png)
+*Figure C2 (`cmp02_perplexity.png`): Log-scale overall and per-language perplexity trajectories and final validation PPL comparison.*
+
+![Accuracy Comparison](figures/figures_comparison/cmp03_accuracy.png)
+*Figure C3 (`cmp03_accuracy.png`): Top-1 token accuracy, Top-5 accuracy, and per-language EN/KN validation accuracy curves.*
+
+![Relative Delta Comparison](figures/figures_comparison/cmp04_delta.png)
+*Figure C4 (`cmp04_delta.png`): Relative percentage change and final validation metric comparison (Routed vs. Baseline).*
+
+![Router Signals Comparison](figures/figures_comparison/cmp05_router.png)
+*Figure C5 (`cmp05_router.png`): Routed model router accuracy, code-switch boundary accuracy (`switch_acc`), and router cross-entropy loss.*
+
+### Baseline (`sarvamai/sarvam-1`) Individual Analysis
+
+| Figure | Description |
+|---|---|
+| ![Baseline Dashboard](figures/figures_baseline_individual/fig10_dashboard.png) | **Dashboard (`fig10_dashboard.png`):** Full `baseline_sarvam` training summary (val loss `8.89 → 5.15`, PPL `7,234 → 172`, EN acc `20.6%`, KN acc `18.2%`). |
+| ![Baseline Loss](figures/figures_baseline_individual/fig01_loss_overview.png) | **Loss Overview (`fig01_loss_overview.png`):** Total/LM loss and balanced EN vs. KN convergence. |
+| ![Baseline PPL](figures/figures_baseline_individual/fig02_perplexity.png) | **Perplexity (`fig02_perplexity.png`):** Log-scale overall and EN/KN perplexity reduction. |
+| ![Baseline Accuracy](figures/figures_baseline_individual/fig03_accuracy_overview.png) | **Accuracy Overview (`fig03_accuracy_overview.png`):** Top-1, Top-5, EN, and KN accuracy trajectories and headroom. |
+| ![Baseline Optimization](figures/figures_baseline_individual/fig04_optimization.png) | **Optimization (`fig04_optimization.png`):** Cosine LR schedule with 600-step warmup and gradient norm dynamics. |
+| ![Baseline Balance](figures/figures_baseline_individual/fig07_language_balance.png) | **Language Balance (`fig07_language_balance.png`):** EN vs. KN training loss parity across steps. |
+| ![Baseline Heatmap](figures/figures_baseline_individual/fig06_metric_heatmap.png) | **Error & Z-Score Heatmap (`fig06_metric_heatmap.png`):** Rolling token error and standardized metric evolution. |
+| ![Baseline Evolution](figures/figures_baseline_individual/fig09_metric_evolution.png) | **Metric Evolution (`fig09_metric_evolution.png`):** Full z-scored metric trajectory across all logged training steps. |
+| ![Baseline Correlation](figures/figures_baseline_individual/fig08_correlation_matrix.png) | **Correlation Matrix (`fig08_correlation_matrix.png`):** Pairwise Pearson correlations across all baseline metrics. |
+
+### Routed (`bert-base-cased` + `K1`) Individual Analysis
+
+| Figure | Description |
+|---|---|
+| ![Routed Dashboard](figures/figures_routed_individual/fig10_dashboard.png) | **Dashboard (`fig10_dashboard.png`):** Full `routed_bert_k1` summary (val loss `8.56 → 6.10`, router acc `94.1%`, switch acc `66.8%`, EN acc `22.2%`, KN acc `7.6%`). |
+| ![Routed Loss](figures/figures_routed_individual/fig01_loss_overview.png) | **Loss Overview (`fig01_loss_overview.png`):** Total, LM, and router loss decomposition plus EN vs. KN divergence. |
+| ![Routed PPL](figures/figures_routed_individual/fig02_perplexity.png) | **Perplexity (`fig02_perplexity.png`):** Log-scale overall, EN (`226.02`), and KN (`1,154.26`) perplexity curves. |
+| ![Routed Accuracy](figures/figures_routed_individual/fig03_accuracy_overview.png) | **Accuracy Overview (`fig03_accuracy_overview.png`):** Overall Top-1/Top-5 and EN (`22.19%`) vs. KN (`7.58%`) accuracy. |
+| ![Routed Router Acc](figures/figures_routed_individual/fig04_router_accuracy.png) | **Router Accuracy (`fig04_router_accuracy.png`):** Next-token script accuracy (`94.12%`), switch-boundary accuracy (`66.84%`), and per-language error. |
+| ![Routed Router Conf](figures/figures_routed_individual/fig05_router_confidence.png) | **Router Confidence (`fig05_router_confidence.png`):** Router confidence (`93.42%`), `p(EN)`/`p(KN)` distributions, and routing balance (`0.574` / `0.426`). |
+| ![Routed Balance](figures/figures_routed_individual/fig07_language_balance.png) | **Language Balance (`fig07_language_balance.png`):** EN vs. KN loss gap over training. |
+| ![Routed Heatmap](figures/figures_routed_individual/fig06_metric_heatmap.png) | **Error & Z-Score Heatmap (`fig06_metric_heatmap.png`):** Rolling token error and standardized metric evolution. |
+| ![Routed Evolution](figures/figures_routed_individual/fig09_metric_evolution.png) | **Metric Evolution (`fig09_metric_evolution.png`):** Full z-scored metric evolution including router diagnostics. |
+| ![Routed Correlation](figures/figures_routed_individual/fig08_correlation_matrix.png) | **Correlation Matrix (`fig08_correlation_matrix.png`):** Pairwise Pearson correlations across LM and router metrics. |
+
+---
+
+## Analysis and Discussion
+
+1. **The Fertility–Perplexity Paradox:**
+   - Although `K1` achieves **39.2% lower Kannada word fertility** than `sarvamai/sarvam-1` ($1.460$ vs. $2.400$), `routed_bert_k1` records higher per-token Kannada perplexity ($1{,}154.26$ vs. $153.67$) and lower Kannada Top-1 accuracy ($7.58\%$ vs. $18.15\%$).
+   - Because each `K1` token compresses substantially more Kannada morphological content into a single vocabulary item, predicting the next `K1` token is a harder, higher-entropy prediction step than predicting shorter subword pieces in `sarvam-1`. Per-token PPL is therefore **not directly equivalent** across tokenizers with different fertility; **bits-per-byte (BPB)** is required for a strict cross-tokenizer comparison.
+2. **Optimization Asymmetry Across Dual Heads:**
+   - In `routed_bert_k1`, `k1_embedding` and `k1_head` only receive gradients on Kannada tokens ($\sim 42.6\%$ of validation tokens, `val_router_p_kn=0.4257`), whereas `baseline_sarvam` updates one shared embedding/LM head on 100% of tokens. At $\text{lr}=2\times 10^{-5}$ for 2 epochs, the specialized `K1` head is under-trained relative to `sarvam-1`.
+3. **English & Efficiency Gains:**
+   - On English, `routed_bert_k1` surpasses `baseline_sarvam` in Top-1 validation accuracy (**22.19%** vs. **20.64%**) while using **17.4% fewer parameters** and **21.6% less peak GPU memory**.
+4. **Limitations & Threats to Validity:**
+   - **GPU Constraints:** Compute limits prevented scaling beyond 2 languages (Kannada–English), multi-seed runs, or $>2$ epochs.
+   - **Intrinsic-only Evaluation:** Downstream generation quality and bits-per-byte normalization remain `TODO`.
+
+---
+
+## Reproducibility
+
+### 1. Environment Setup
+
+```bash
+git clone https://github.com/Lakshmeesha-N/language-routed-tokenizer.git
+cd language-routed-tokenizer
+pip install -r requirements.txt
+```
+
+Dependencies (`requirements.txt`): `torch>=2.1.0`, `transformers>=4.40.0`, `accelerate>=0.30.0`, `sentencepiece>=0.2.0`, `datasets>=2.19.0`, `tqdm>=4.66.0`.
+
+### 2. Data Download & Pre-Tokenization
+
+```bash
+python -m scripts.download_data --source hf --en-lines <EN_LINES> --kn-lines <KN_LINES>
+python -m scripts.pretokenize --mode balanced --kn-lines <KN_LINES> --en-lines <EN_LINES> --out-file data/tokenized/balanced.pt
+```
+*(Exact `<EN_LINES>` / `<KN_LINES>` used for the `112,728`-step / `119,036`-step dataset: `TODO`.)*
+
+### 3. Training & Evaluation (2× GPU FP16 DDP)
+
+```bash
+# Baseline (sarvamai/sarvam-1)
+accelerate launch --config_file ds_config.yaml train.py \
+  --variant baseline --run-name baseline_sarvam --tokenized-file data/tokenized/balanced.pt
+
+# Language-Routed (bert-base-cased + K1)
+accelerate launch --config_file ds_config.yaml train.py \
+  --variant routed --run-name routed_bert_k1 --tokenized-file data/tokenized/balanced.pt
+
+# Side-by-side summary comparison
+python -m scripts.eval --compare logs/baseline_sarvam_summary.json logs/routed_bert_k1_summary.json
+```
+
+Expected runtimes on `2× NVIDIA Tesla T4 (16 GB)` (`fp16` DDP): `16,337.44 s` (~4.54 h) for `baseline_sarvam`; `16,868.98 s` (~4.69 h) for `routed_bert_k1`.
+
+---
+
+## Repository Structure
+
+```text
+language-routed-tokenizer/
+├── config/
+│   ├── model_config.py               # Trunk, initialization, and router hyperparameters
+│   ├── paths.py                      # Tokenizer, dataset, checkpoint, and log paths
+│   └── train_config.py               # LR, warmup, grad_accum_steps, eval/save intervals
+├── models/
+│   ├── tokenizer.py                  # KannadaBertTokenizer (BERT+K1) & BaselineBertTokenizer (Sarvam)
+│   ├── next_v2_tokenizer.py          # Experimental Qwen + K1 tokenizer stub for v2
+│   ├── embedding.py                  # Dual embedding tables + learned EN/KN tag vectors
+│   ├── trunk.py                      # 6-layer, 8-head, 512-dim GPT-2 decoder trunk (wte=None)
+│   ├── output_head.py                # Dual LM heads, detached router, confidence-gated inference
+│   └── model.py                      # KannadaBertModel, BaselineBertModel, build_model()
+├── scripts/
+│   ├── download_data.py              # Streams HuggingFaceFW/fineweb and ai4bharat/sangraha
+│   ├── train_k1_tokenizer.py         # Trains/loads SentencePiece Unigram K1 (vocab=24,000)
+│   ├── pretokenize.py                # Builds balanced or file-based .pt token shards
+│   ├── data_utils.py                 # TokenBudgetBatchSampler, collator, baseline re-tokenization
+│   ├── metrics.py                    # Per-language loss/PPL/acc, router metrics, CSV/JSONL loggers
+│   ├── train_utils.py                # Loss dispatch, checkpointing, DDP barriers, text preview
+│   ├── eval.py                       # Parameter breakdown, checkpoint eval, summary comparison
+│   └── tokenizer_fertility.py        # Cross-tokenizer fertility benchmark (BERT+K1 / Qwen+K1 vs Sarvam)
+├── data/
+│   └── fertility/                    # Curated EN/KN word, dialogue, sentence & mixed test sets
+├── tokenizer/
+│   └── kannada_k1_tokenizer.model    # Best custom Kannada SentencePiece Unigram model (24,000 vocab)
+├── figures/
+│   ├── figures_comparison/           # 6 side-by-side comparison plots (cmp01–cmp06)
+│   ├── figures_baseline_individual/  # 9 individual plots for baseline_sarvam
+│   └── figures_routed_individual/    # 10 individual plots for routed_bert_k1
+├── ds_config.yaml                    # Accelerate 2-GPU FP16 DDP configuration
+├── requirements.txt                  # Python dependencies
+└── train.py                          # Fault-tolerant distributed training entry point
+```
+
+---
+
+## Usage
+
+```bash
+# 1. Inspect parameter breakdown
+python -m scripts.eval --report-params --variant baseline
+python -m scripts.eval --report-params --variant routed
+
+# 2. Evaluate a saved checkpoint
+python -m scripts.eval --variant routed --ckpt checkpoints/routed_bert_k1/step119036.pt --data-file data/tokenized/balanced.pt
+
+# 3. Print comparison table
+python -m scripts.eval --compare logs/baseline_sarvam_summary.json logs/routed_bert_k1_summary.json
+
+# 4. Run tokenizer fertility benchmark (BERT+K1 vs Sarvam)
+python -m scripts.tokenizer_fertility
+```
+
+---
+
+## Future Work
+
+1. **Bits-per-Byte (BPB) Evaluation:** Normalize cross-entropy by UTF-8 byte length to compare `K1` and `sarvam-1` fairly despite differing token fertility.
+2. **Head-Specific LR & Longer Training:** Increase learning rate or training epochs for `k1_embedding` and `k1_head` to offset fewer Kannada gradient steps.
+3. **Multi-Language Expansion (beyond GPU constraints):** Generalize the script router from 2 scripts (`EN`, `KN`) to additional Indic scripts (e.g., Hindi, Tamil, Telugu) when multi-node GPU compute is available.
+4. **Qwen + K1 (`next_v2_tokenizer.py`) Full Training:** Train the `KannadaQwen` hybrid (`1.617` Kannada tok/word vs. `2.580` for `Sarvam 266k`) end-to-end.
+
+---
+
+## Citation
+
+```bibtex
+@misc{language_routed_tokenizer_2026,
+  author       = {TODO},
+  title        = {Script-Routed Dual-Vocabulary Language Modeling for Kannada--English},
+  year         = {2026},
+  howpublished = {\url{https://github.com/Lakshmeesha-N/language-routed-tokenizer}}
+}
+```
+
+**Referenced Models, Datasets & Tools:**
+- `HuggingFaceFW/fineweb` | `ai4bharat/sangraha` (`verified/kan`)
+- `sarvamai/sarvam-1` | `bert-base-cased` | `Qwen/Qwen3-4B`
+- SentencePiece (Kudo & Richardson, 2018) | PyTorch | Hugging Face `transformers` & `accelerate`
+
+---
+
+## License and Acknowledgements
+
+- **License:** `TODO` (add a `LICENSE` file to the repository).
+- **Acknowledgements:** Built with PyTorch, Hugging Face `transformers`, `accelerate`, `datasets`, and SentencePiece; trained on dual-GPU Kaggle instances.
