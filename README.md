@@ -1,6 +1,6 @@
-# Script-Routed Dual-Vocabulary Language Modeling for Kannada–English
+# Language-Routed Dual-Vocabulary Language Modeling for Kannada–English
 
-**An empirical study comparing a script-routed dual-vocabulary decoder-only Transformer (`bert-base-cased` + custom Kannada SentencePiece `K1`) against a unified Indic-aware baseline (`sarvamai/sarvam-1`), alongside a cross-tokenizer fertility benchmark against Sarvam AI tokenizers.**
+**An empirical study comparing a language-routed dual-vocabulary decoder-only Transformer (`bert-base-cased` + custom Kannada SentencePiece `K1`) against a unified Indic-aware baseline (`sarvamai/sarvam-1`), alongside a cross-tokenizer fertility benchmark.**
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
 ![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.1.0-ee4c2c)
@@ -39,7 +39,7 @@
 
 ## Abstract
 
-Subword tokenizers trained primarily on Latin-script corpora suffer from severe vocabulary fragmentation or `[UNK]` collapse on Dravidian scripts such as Kannada (`U+0C80–U+0CFF`), whereas unified multilingual tokenizers inflate embedding and output-projection parameter counts and over-segment agglutinative Kannada morphology. We investigate **script-routed dual-vocabulary language modeling**: partitioning text by Unicode script so English/Latin tokens are handled by `bert-base-cased` ($|V_0| = 28{,}997$, $\text{tag}=0$) and Kannada tokens by our dedicated SentencePiece Unigram tokenizer `K1` stored in `tokenizer/kannada_k1_tokenizer.model` ($|V_1| = 24{,}000$, $\text{tag}=1$), sharing a 6-layer, 512-dimensional GPT-2 decoder trunk with language-specific embeddings, dual LM heads, and a detached linear router. In intrinsic tokenization benchmarks, `K1` achieves **39.2% lower Kannada word fertility** ($1.460$ vs. $2.400$ tokens/word) and **25.0% lower Kannada sentence fertility** ($8.977$ vs. $11.977$) than `sarvamai/sarvam-1`, while a `Qwen3-4B + K1` hybrid (`KannadaQwen`) reduces token count by **37.3%** on 2,500 Kannada corpus lines compared to `Sarvam 266k` ($1.617$ vs. $2.580$ tok/word). Under identical trunk capacity and 2-epoch DDP training against a unified `sarvamai/sarvam-1` baseline ($88.91\text{M}$ params), the routed model ($73.45\text{M}$ params) reduces parameters by **17.4%** and peak VRAM by **21.6%** ($1{,}948.38\text{ MB}$ vs. $2{,}485.95\text{ MB}$), reaches **94.12%** router accuracy, and improves English validation accuracy (**22.19%** vs. **20.64%**), while exhibiting higher per-token Kannada PPL (**1,154.26** vs. **153.67**) due to coarser `K1` token granularity and fewer gradient updates per language head.
+Subword tokenizers trained primarily on Latin-script corpora suffer from severe vocabulary fragmentation or `[UNK]` collapse on Dravidian scripts such as Kannada (`U+0C80–U+0CFF`), whereas unified multilingual tokenizers inflate embedding and output-projection parameter counts and over-segment agglutinative Kannada morphology. We investigate **language-routed dual-vocabulary language modeling**: partitioning text by Unicode script so English/Latin tokens are handled by `bert-base-cased` ($|V_0| = 28{,}997$, $\text{tag}=0$) and Kannada tokens by our dedicated SentencePiece Unigram tokenizer `K1` stored in `tokenizer/kannada_k1_tokenizer.model` ($|V_1| = 24{,}000$, $\text{tag}=1$), sharing a 6-layer, 512-dimensional GPT-2 decoder trunk with language-specific embeddings, dual LM heads, and a detached linear router. In intrinsic tokenization benchmarks, `K1` achieves **39.2% lower Kannada word fertility** ($1.460$ vs. $2.400$ tokens/word) and **25.0% lower Kannada sentence fertility** ($8.977$ vs. $11.977$) than `sarvamai/sarvam-1`. Under identical trunk capacity and 2-epoch DDP training against a unified `sarvamai/sarvam-1` baseline ($88.91\text{M}$ params), the routed model ($73.45\text{M}$ params) reduces parameters by **17.4%** and peak VRAM by **21.6%** ($1{,}948.38\text{ MB}$ vs. $2{,}485.95\text{ MB}$), reaches **94.12%** router accuracy, and improves English validation accuracy (**22.19%** vs. **20.64%**), while exhibiting higher per-token Kannada PPL (**1,154.26** vs. **153.67**) due to coarser `K1` token granularity and fewer gradient updates per language head.
 
 ---
 
@@ -49,17 +49,17 @@ Multilingual autoregressive language models face a fundamental tokenization trad
 
 1. **Latin-centric tokenizers (`bert-base-cased`):** Lack Kannada Unicode coverage and collapse Kannada words into `[UNK]` tokens, producing degenerate low-loss `[UNK] -> [UNK]` predictions while failing to represent Kannada text.
 2. **Byte-level multilingual tokenizers (e.g., Qwen):** Eliminate `[UNK]` collapse via UTF-8 byte fallback, but require very large vocabularies ($\sim 151\text{k}$ tokens) and split Kannada into long byte-level sequences, increasing context consumption and attention cost.
-3. **Indic-aware unified tokenizers (`sarvamai/sarvam-1`, `Sarvam 266k`):** Provide native Kannada script coverage without `[UNK]` collapse, but share a single large embedding/output table ($68{,}096$ to $\sim 266\text{k}$ tokens) across all scripts and still over-segment Kannada words ($2.400$–$2.580$ tokens/word).
+3. **Indic-aware unified tokenizers (`sarvamai/sarvam-1`):** Provide native Kannada script coverage without `[UNK]` collapse, but share a single large embedding/output table ($68{,}096$ tokens) across all scripts and still over-segment Kannada words ($2.400$ tokens/word).
 
-This project tests whether **script-level modularization**—pairing a compact, high-compression Kannada tokenizer (`tokenizer/kannada_k1_tokenizer.model`) with an English tokenizer over a shared Transformer trunk—can improve token efficiency, reduce parameter count and VRAM, and maintain competitive bilingual modeling. **Note on scope:** Due to GPU compute constraints, this study is restricted to two languages (Kannada and English); extending the same routing mechanism to additional Indic scripts is left for future work.
+This project tests whether **language-routed modularization**—pairing a compact, high-compression Kannada tokenizer (`tokenizer/kannada_k1_tokenizer.model`) with an English tokenizer over a shared Transformer trunk—can improve token efficiency, reduce parameter count and VRAM, and maintain competitive bilingual modeling. **Note on scope:** Due to GPU compute constraints, this study is restricted to two languages (Kannada and English); extending the same routing mechanism to additional Indic scripts is left for future work.
 
 ---
 
 ## Research Question and Hypotheses
 
-**Research Question:** *Can a script-routed dual-vocabulary Transformer (`bert-base-cased` + `K1`, $73.45\text{M}$ params) match or outperform a unified Indic-aware baseline (`sarvamai/sarvam-1`, $88.91\text{M}$ params) in token efficiency, memory footprint, and bilingual next-token prediction under identical trunk architecture and training constraints?*
+**Research Question:** *Can a language-routed dual-vocabulary Transformer (`bert-base-cased` + `K1`, $73.45\text{M}$ params) match or outperform a unified Indic-aware baseline (`sarvamai/sarvam-1`, $88.91\text{M}$ params) in token efficiency, memory footprint, and bilingual next-token prediction under identical trunk architecture and training constraints?*
 
-- **Hypothesis $H_1$ (Tokenization Fertility):** A dedicated 24k SentencePiece Unigram Kannada tokenizer (`K1`) achieves substantially lower fertility (fewer tokens per word/sentence) on Kannada text than unified multilingual tokenizers (`sarvamai/sarvam-1` and `Sarvam 266k`). *(Supported: 25.0%–39.2% reduction.)*
+- **Hypothesis $H_1$ (Tokenization Fertility):** A dedicated 24k SentencePiece Unigram Kannada tokenizer (`K1`) achieves substantially lower fertility (fewer tokens per word/sentence) on Kannada text than a unified multilingual tokenizer (`sarvamai/sarvam-1`). *(Supported: 25.0%–39.2% reduction.)*
 - **Hypothesis $H_2$ (Parameter & Memory Efficiency):** Partitioning into two compact vocabularies ($28{,}997 + 24{,}000 = 52{,}997$) reduces total model parameters and peak GPU memory relative to `sarvamai/sarvam-1` ($68{,}096$). *(Supported: −17.39% parameters, −21.62% peak VRAM.)*
 - **Hypothesis $H_3$ (Routing Learnability):** A linear classifier on detached trunk hidden states predicts the next token's script ($\text{EN}$ vs. $\text{KN}$) with $>90\%$ accuracy. *(Supported: 94.12% validation router accuracy.)*
 - **Hypothesis $H_4$ (Bilingual LM Parity):** Dual specialization improves per-language validation accuracy and perplexity over a unified head in 2 epochs. *(Supported for English accuracy: 22.19% vs. 20.64%; not supported for raw Kannada token PPL/accuracy due to coarser `K1` subwords and split head updates.)*
@@ -96,6 +96,25 @@ Both variants share an identical 6-layer, 8-head, 512-dimensional decoder-only `
                                                   ├── k1_head:   Linear(512 → 24,000)
                                                   └── router:    Linear(512 → 2) on detached h
 ```
+
+#### How Language-Routed Tokenization & Tagging Works (Example)
+
+Unlike a standard single-vocabulary tokenizer, `KannadaBertTokenizer` (`models/tokenizer.py`) both **tokenizes** and **assigns a per-token language label (`tag`)** to every token. Both vocabularies keep their own 0-based ID ranges, and the `tag` tells the embedding layer, dual LM heads, and router which vocabulary each token belongs to:
+
+```text
+Input text: "I am learning Kannada ಮತ್ತು ಅಭ್ಯಾಸ"
+
+1. Script segmentation (regex U+0C80–U+0CFF):
+   ├── Chunk 1 ("other"):   "I am learning Kannada"  → routed to bert-base-cased (tag = 0)
+   └── Chunk 2 ("kannada"): " ಮತ್ತು ಅಭ್ಯಾಸ"          → routed to K1 SentencePiece (tag = 1)
+
+2. Emitted parallel sequences (ids, tags):
+   Tokens:  ['I', 'am', 'learning', 'Kannada', '▁ಮತ್ತು', '▁ಅಭ್ಯಾಸ']
+   ids:     [146, 1821, 3776,       ...,       1842,    9104]      # 0-based within each vocab
+   tags:    [  0,    0,    0,       0,            1,       1]      # 0 = English/BERT, 1 = Kannada/K1
+```
+
+During `forward(ids, tags)`, positions with `tag=0` look up `bert_embedding + τ_EN` and supervise `bert_head`, while positions with `tag=1` look up `k1_embedding + τ_KN` and supervise `k1_head`, and the router learns to predict the next token's `tag` (`0` vs. `1`). *(The experimental v2 extension in `models/next_v2_tokenizer.py` uses the exact same `tag=0` / `tag=1` mechanism for `Qwen + K1`.)*
 
 ### Data Pipeline
 
@@ -155,9 +174,9 @@ For the **baseline** model (`BaselineBertModel`), $e_t = E_{\text{sarvam}}(x_t)$
 
 ### Tokenizer Fertility Benchmark
 
-Evaluated across isolated words, difficult Kannada words/dialogues, monolingual sentences, mixed EN+KN sentences, and 2,500 corpus lines from `ai4bharat/sangraha` (curated splits stored in `data/fertility/` and runnable via `scripts/tokenizer_fertility.py`). Lower fertility (tokens per word/sentence) indicates higher compression efficiency.
+Evaluated across isolated words, difficult Kannada words/dialogues, monolingual sentences, and mixed EN+KN sentences (curated splits stored in `data/fertility/` and runnable via `scripts/tokenizer_fertility.py`). Lower fertility (tokens per word/sentence) indicates higher compression efficiency.
 
-#### 1. `KannadaBertTokenizer` (`bert-base-cased` + `K1`) vs. `sarvamai/sarvam-1`
+#### `KannadaBertTokenizer` (`bert-base-cased` + `K1`) vs. `sarvamai/sarvam-1`
 
 | Benchmark Category | Samples | Ours (`BERT` / `K1`) Mean | `sarvamai/sarvam-1` Mean | Ours Median / p90 | Sarvam Median / p90 | Relative Reduction |
 |---|---:|---:|---:|---:|---:|---|
@@ -167,16 +186,7 @@ Evaluated across isolated words, difficult Kannada words/dialogues, monolingual 
 | **Kannada Sentences** | 390 | **8.977** | 11.977 | 9.0 / 11 | 12.0 / 16 | **−25.0%** (`Ours`) |
 | **Mixed EN+KN Sentences** | 520 | 11.363 | **9.929** | 11.0 / 16 | 10.0 / 14 | +14.4% (`Sarvam`) |
 
-#### 2. `KannadaQwen` (`Qwen/Qwen3-4B` + `K1`, `175,669` combined vocab) vs. `Sarvam 266k`
-
-| Benchmark Split | Sentences | Total Words | `KannadaQwen` Tokens (Fertility) | `Sarvam 266k` Tokens (Fertility) | Relative Reduction |
-|---|---:|---:|---:|---:|---|
-| **Kannada Corpus (`sangraha`)** | 2,500 | 65,432 | **105,815** (**1.617** tok/word) | 168,795 (2.580 tok/word) | **−37.3%** |
-| **Kannada Eval Set** | 355 | 1,934 | **3,238** (**1.674** tok/word) | 4,650 (2.404 tok/word) | **−30.4%** |
-| **Mixed EN+KN Sentences** | 373 | 2,185 | **2,953** (**1.351** tok/word) | 3,442 (1.575 tok/word) | **−14.2%** |
-| **English-Only Sentences** | 250 | 2,407 | **2,768** (**1.150** tok/word) | 2,804 (1.165 tok/word) | **−1.3%** |
-
-These results confirm that `tokenizer/kannada_k1_tokenizer.model` provides substantially stronger Kannada morphological compression than both `sarvamai/sarvam-1` and `Sarvam 266k`.
+These results confirm that `tokenizer/kannada_k1_tokenizer.model` provides substantially stronger Kannada morphological compression than `sarvamai/sarvam-1`.
 
 ### Language Modeling Validation Summary
 
@@ -366,8 +376,8 @@ python -m scripts.tokenizer_fertility
 
 1. **Bits-per-Byte (BPB) Evaluation:** Normalize cross-entropy by UTF-8 byte length to compare `K1` and `sarvam-1` fairly despite differing token fertility.
 2. **Head-Specific LR & Longer Training:** Increase learning rate or training epochs for `k1_embedding` and `k1_head` to offset fewer Kannada gradient steps.
-3. **Multi-Language Expansion (beyond GPU constraints):** Generalize the script router from 2 scripts (`EN`, `KN`) to additional Indic scripts (e.g., Hindi, Tamil, Telugu) when multi-node GPU compute is available.
-4. **Qwen + K1 (`next_v2_tokenizer.py`) Full Training:** Train the `KannadaQwen` hybrid (`1.617` Kannada tok/word vs. `2.580` for `Sarvam 266k`) end-to-end.
+3. **Multi-Language Expansion (beyond GPU constraints):** Generalize the language router from 2 languages (`EN`, `KN`) to additional Indic languages (e.g., Hindi, Tamil, Telugu) when multi-node GPU compute is available.
+4. **Next-v2 Tokenizer (`models/next_v2_tokenizer.py`):** Evaluate replacing `bert-base-cased` with a stronger multilingual base tokenizer paired with `K1` in full end-to-end training.
 
 ---
 
@@ -376,7 +386,7 @@ python -m scripts.tokenizer_fertility
 ```bibtex
 @misc{language_routed_tokenizer_2026,
   author       = {TODO},
-  title        = {Script-Routed Dual-Vocabulary Language Modeling for Kannada--English},
+  title        = {Language-Routed Dual-Vocabulary Language Modeling for Kannada--English},
   year         = {2026},
   howpublished = {\url{https://github.com/Lakshmeesha-N/language-routed-tokenizer}}
 }
@@ -384,7 +394,7 @@ python -m scripts.tokenizer_fertility
 
 **Referenced Models, Datasets & Tools:**
 - `HuggingFaceFW/fineweb` | `ai4bharat/sangraha` (`verified/kan`)
-- `sarvamai/sarvam-1` | `bert-base-cased` | `Qwen/Qwen3-4B`
+- `sarvamai/sarvam-1` | `bert-base-cased`
 - SentencePiece (Kudo & Richardson, 2018) | PyTorch | Hugging Face `transformers` & `accelerate`
 
 ---
