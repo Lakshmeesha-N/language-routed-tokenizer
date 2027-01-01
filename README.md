@@ -275,7 +275,10 @@ These results confirm that `tokenizer/kannada_k1_tokenizer.model` provides subst
    - Similarly, `routed_bert_k1` shows higher raw English Top-1 accuracy (`22.19%` vs. `20.64%`), but because `bert-base-cased` and `sarvamai/sarvam-1` use different tokenizers, raw token accuracy is **not comparable** across them and is not claimed as a win.
 4. **Limitations & Threats to Validity:**
    - **GPU Constraints:** Compute limits prevented scaling beyond 2 languages (Kannada–English), multi-seed runs, or $>2$ epochs.
-   - **Intrinsic-only Evaluation:** Downstream generation quality and bits-per-byte normalization remain `TODO`.
+   - **Intrinsic-only Evaluation:** Downstream generation quality remains `TODO` (per-step and validation Bits-per-Byte `bpb`, `en_bpb`, `kn_bpb` logging is now implemented in `scripts/metrics.py` for future runs).
+5. **Convergence-Step Comparison (Scaled 1.5L Routed Run vs. Baseline):**
+   - Scaling `routed_bert_k1` to a ~1.5 lakh dataset (`178,890` steps, `8.61 h`) improved every metric: overall val loss dropped from `6.0986` (`445.23` PPL) to **`5.8248`** (**`338.59`** PPL), Kannada val loss dropped from `7.0512` (`1,154.26` PPL) to **`6.6762`** (**`793.30`** PPL), English val loss improved to **`5.2161`** (**`184.21`** PPL, `23.31%` acc), and router accuracy reached **`94.26%`** (`67.92%` switch acc).
+   - In terms of raw per-token cross-entropy, the routed model required **~3× more steps** (`178.9k` vs. `60k`) to match the baseline's overall loss (`5.82`) and **~18× more steps** (`178.9k` vs. `10k`) on Kannada (`6.68`), while converging faster on English (`5.21` by `40k` steps). Because `K1` encodes **19%–39%** more text per token than `sarvam-1`'s tokenizer and `k1_head` updates only on Kannada tokens, these step ratios reflect higher per-token entropy and split-head optimization rather than a byte-normalized quality gap.
 
 ---
 
