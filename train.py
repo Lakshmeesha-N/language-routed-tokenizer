@@ -64,7 +64,8 @@ def parse_args():
     parser.add_argument("--k1-model", default=paths.k1_model_path)
     parser.add_argument("--checkpoint-dir", default=paths.checkpoint_dir)
     parser.add_argument("--log-dir", default=paths.log_dir)
-    parser.add_argument("--resume-from", default=paths.resume_from)
+    parser.add_argument("--resume-from", default=paths.resume_from, help="Checkpoint .pt file or folder")
+    parser.add_argument("--restore-state", action="store_true", help="Also restore optimizer & scheduler state")
     parser.add_argument("--epochs", type=int, default=t_cfg.epochs)
     parser.add_argument("--lr", type=float, default=t_cfg.learning_rate)
     parser.add_argument("--target-tokens", type=int, default=t_cfg.target_tokens)
@@ -88,6 +89,8 @@ def main():
         grad_accum_steps=args.grad_accum,
         val_split=args.val_split,
         num_workers=args.num_workers,
+        restore_optimizer=args.restore_state or t_cfg.restore_optimizer,
+        restore_scheduler=args.restore_state or t_cfg.restore_scheduler,
     )
     ckpt_dir = os.path.join(args.checkpoint_dir, t_cfg.run_name)
 
@@ -293,7 +296,14 @@ def main():
                         now = time.time()
                         dt = max(now - win_start_t, 1e-6)
                         bm = compute_batch_metrics(
-                            args.variant, output, batch["input_tags"], batch["target_ids"], batch["target_tags"]
+                            args.variant,
+                            output,
+                            batch["input_tags"],
+                            batch["target_ids"],
+                            batch["target_tags"],
+                            n_bytes=batch.get("n_bytes"),
+                            en_bytes=batch.get("en_bytes"),
+                            kn_bytes=batch.get("kn_bytes"),
                         )
                         bm["total_loss"] = float(total_loss.item())
                         bm["router_loss"] = float(router_loss.item())
@@ -321,7 +331,7 @@ def main():
                         )
                         print(
                             f"[step {global_step}] ep={epoch + 1} loss={bm['total_loss']:.4f} "
-                            f"lm={bm.get('lm_loss', 0):.4f} ppl={bm.get('ppl', 0):.2f} "
+                            f"lm={bm.get('lm_loss', 0):.4f} ppl={bm.get('ppl', 0):.2f} bpb={bm.get('bpb', 0):.3f} "
                             f"acc={bm.get('token_acc', 0):.2%} top5={bm.get('top5_acc', 0):.2%}"
                             f"{extra} | gnorm={last_grad_norm:.2f} lr={bm['lr']:.2e} "
                             f"tok/s={bm['tokens_per_sec']:.0f} mem={bm['gpu_mem_mb']:.0f}MB"
@@ -343,11 +353,11 @@ def main():
                             logger.log_step(global_step, "val", last_val_metrics, epoch=epoch + 1)
                             print(
                                 f"\n[VAL @ step {global_step}] loss={last_val_metrics.get('lm_loss', 0):.4f} "
-                                f"ppl={last_val_metrics.get('ppl', 0):.2f} "
+                                f"ppl={last_val_metrics.get('ppl', 0):.2f} bpb={last_val_metrics.get('bpb', 0):.3f} "
                                 f"acc={last_val_metrics.get('token_acc', 0):.2%} "
                                 f"top5={last_val_metrics.get('top5_acc', 0):.2%} "
-                                f"| en(loss={last_val_metrics.get('en_loss', 0):.4f} ppl={last_val_metrics.get('en_ppl', 0):.2f} acc={last_val_metrics.get('en_acc', 0):.2%}) "
-                                f"kn(loss={last_val_metrics.get('kn_loss', 0):.4f} ppl={last_val_metrics.get('kn_ppl', 0):.2f} acc={last_val_metrics.get('kn_acc', 0):.2%})"
+                                f"| en(loss={last_val_metrics.get('en_loss', 0):.4f} ppl={last_val_metrics.get('en_ppl', 0):.2f} bpb={last_val_metrics.get('en_bpb', 0):.3f} acc={last_val_metrics.get('en_acc', 0):.2%}) "
+                                f"kn(loss={last_val_metrics.get('kn_loss', 0):.4f} ppl={last_val_metrics.get('kn_ppl', 0):.2f} bpb={last_val_metrics.get('kn_bpb', 0):.3f} acc={last_val_metrics.get('kn_acc', 0):.2%})"
                                 + (
                                     f" | r_acc={last_val_metrics.get('router_acc', 0):.2%} "
                                     f"sw_acc={last_val_metrics.get('switch_acc', 0):.2%}"

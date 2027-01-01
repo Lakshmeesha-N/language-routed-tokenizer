@@ -21,6 +21,7 @@ from models.model import build_model
 from models.tokenizer import BaselineBertTokenizer, KannadaBertTokenizer
 from scripts.data_utils import PreTokenizedDataset, make_collate_fn, normalize_examples
 from scripts.metrics import evaluate_loader, print_comparison_table
+from scripts.train_utils import resolve_checkpoint_path
 
 
 def _human(n: float) -> str:
@@ -49,7 +50,9 @@ def main():
     paths = PathConfig()
     parser = argparse.ArgumentParser(description="Evaluate or compare Kannada-English models")
     parser.add_argument("--variant", choices=["routed", "baseline"], default="routed")
-    parser.add_argument("--ckpt", default=None, help="Checkpoint .pt path to evaluate")
+    parser.add_argument("--ckpt", default=None, help="Checkpoint .pt path or directory to load")
+    parser.add_argument("--prompt", default=None, help="Optional text prompt to generate from --ckpt")
+    parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--data-file", default=paths.tokenized_file)
     parser.add_argument("--k1-model", default=paths.k1_model_path)
     parser.add_argument("--report-params", action="store_true")
@@ -85,11 +88,23 @@ def main():
         print_param_report(model, args.variant)
 
     if args.ckpt:
-        ckpt = torch.load(args.ckpt, map_location=device)
+        ckpt_path = resolve_checkpoint_path(args.ckpt)
+        if ckpt_path is None:
+            raise FileNotFoundError(f"No checkpoint found at: {args.ckpt}")
+        ckpt = torch.load(ckpt_path, map_location=device)
         model.embedding.load_state_dict(ckpt["embedding"])
         model.trunk.load_state_dict(ckpt["trunk"])
         model.output_head.load_state_dict(ckpt["output_head"])
         model.to(device).eval()
+
+        if args.prompt is not None:
+            ids, tags = tok.encode(args.prompt, return_tags=True)
+            ids_t = torch.tensor([ids], dtype=torch.long, device=device)
+            tags_t = torch.tensor([tags], dtype=torch.long, device=device)
+            out_ids, out_tags = model.generate(ids_t, tags_t, max_new_tokens=args.max_new_tokens)
+            text = tok.decode(out_ids[0].tolist(), out_tags[0].tolist()) if args.variant == "routed" else tok.decode(out_ids[0].tolist())
+            print(f"\n[GEN] ({args.variant} @ {ckpt_path})\nPrompt: {args.prompt}\nOutput: {text}")
+            return
 
         raw = torch.load(args.data_file)
         routed_tok = tok if args.variant == "routed" else KannadaBertTokenizer(
@@ -108,7 +123,7 @@ def main():
             collate_fn=make_collate_fn(tok.eos_token_id, tok.pad_token_id),
         )
         metrics = evaluate_loader(model, loader, args.variant, device)
-        print(f"\n[EVAL] {args.variant} @ {args.ckpt}:")
+        print(f"\n[EVAL] {args.variant} @ {ckpt_path}:")
         for k, v in metrics.items():
             print(f"  {k:<16}: {v:.4f}")
 

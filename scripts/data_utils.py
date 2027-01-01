@@ -60,12 +60,45 @@ def normalize_examples(
                 text, add_special_tokens=False, return_offsets_mapping=True
             )
             ids = enc["input_ids"]
-            tags = [
-                TAG_K1 if KANNADA_RANGE.search(text[s:e]) else TAG_BERT
-                for s, e in enc["offset_mapping"]
-            ]
+            tags = []
+            en_bytes = 0
+            kn_bytes = 0
+            for s, e in enc["offset_mapping"]:
+                piece_bytes = len(text[s:e].encode("utf-8"))
+                if KANNADA_RANGE.search(text[s:e]):
+                    tags.append(TAG_K1)
+                    kn_bytes += piece_bytes
+                else:
+                    tags.append(TAG_BERT)
+                    en_bytes += piece_bytes
             if not ids:
                 continue
+        else:
+            en_bytes = 0
+            kn_bytes = 0
+            if routed_tok is not None:
+                if not hasattr(routed_tok, "_bpb_cache"):
+                    bert_cache: dict[int, int] = {}
+                    k1_cache: dict[int, int] = {}
+                    routed_tok._bpb_cache = (bert_cache, k1_cache)
+                else:
+                    bert_cache, k1_cache = routed_tok._bpb_cache
+                for tid, tg in zip(ids, tags):
+                    tid_i = int(tid)
+                    if int(tg) == TAG_K1:
+                        b = k1_cache.get(tid_i)
+                        if b is None:
+                            p = "" if (routed_tok.k1_tok.is_control(tid_i) or routed_tok.k1_tok.is_unknown(tid_i)) else routed_tok.k1_tok.id_to_piece(tid_i).replace("▁", " ")
+                            b = len(p.encode("utf-8"))
+                            k1_cache[tid_i] = b
+                        kn_bytes += b
+                    else:
+                        b = bert_cache.get(tid_i)
+                        if b is None:
+                            p = routed_tok.bert_tok.decode([tid_i], skip_special_tokens=True)
+                            b = len(p.encode("utf-8"))
+                            bert_cache[tid_i] = b
+                        en_bytes += b
 
         if len(ids) > max_seq_len:
             skipped_long += 1
@@ -76,6 +109,9 @@ def normalize_examples(
                 "input_ids": [int(t) for t in ids],
                 "input_tags": [int(t) for t in tags],
                 "length": len(ids),
+                "en_bytes": en_bytes,
+                "kn_bytes": kn_bytes,
+                "n_bytes": en_bytes + kn_bytes,
             }
         )
 
@@ -204,6 +240,9 @@ def make_collate_fn(eos_id: int, pad_id: int):
             "input_tags": input_tags_t,
             "target_tags": target_tags_t,
             "attention_mask": attention_mask,
+            "en_bytes": float(sum(item.get("en_bytes", 0) for item in batch)),
+            "kn_bytes": float(sum(item.get("kn_bytes", 0) for item in batch)),
+            "n_bytes": float(sum(item.get("n_bytes", 0) for item in batch)),
         }
 
     return collate

@@ -177,6 +177,16 @@ def save_checkpoint(
         return False
 
 
+def resolve_checkpoint_path(path: str | None) -> str | None:
+    """Resolve a checkpoint file or directory (picks latest step*.pt) to a .pt path."""
+    if not path or not os.path.exists(path):
+        return None
+    if os.path.isdir(path):
+        items = _list_checkpoints(path)
+        return items[-1][1] if items else None
+    return path
+
+
 def load_checkpoint(
     accelerator,
     model,
@@ -187,6 +197,7 @@ def load_checkpoint(
     restore_optimizer: bool = False,
     restore_scheduler: bool = False,
 ) -> int:
+    path = resolve_checkpoint_path(path)
     if path is None or not os.path.exists(path):
         if accelerator.is_main_process:
             print("[CKPT] No checkpoint — starting fresh.")

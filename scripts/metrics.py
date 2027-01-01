@@ -15,6 +15,12 @@ def _safe_ppl(loss_val: float | None) -> float | None:
     return math.exp(min(loss_val, 20.0))
 
 
+def _safe_bpb(loss_val: float | None, n_tokens: float, n_bytes: float) -> float | None:
+    if loss_val is None or n_tokens <= 0 or n_bytes <= 0:
+        return None
+    return (loss_val * n_tokens) / (n_bytes * math.log(2.0))
+
+
 @torch.no_grad()
 def compute_batch_metrics(
     variant: str,
@@ -22,6 +28,9 @@ def compute_batch_metrics(
     input_tags: torch.Tensor,
     target_ids: torch.Tensor,
     target_tags: torch.Tensor,
+    n_bytes: float | None = None,
+    en_bytes: float | None = None,
+    kn_bytes: float | None = None,
 ) -> dict[str, float]:
     """Compute token-level accuracy, per-language loss/PPL, and router diagnostics."""
     valid = target_ids != -100
@@ -41,6 +50,10 @@ def compute_batch_metrics(
 
         metrics["lm_loss"] = loss_val
         metrics["ppl"] = _safe_ppl(loss_val) or 0.0
+        bpb = _safe_bpb(loss_val, n_valid, n_bytes or 0.0)
+        if bpb is not None:
+            metrics["bpb"] = bpb
+            metrics["n_bytes"] = float(n_bytes)
         metrics["token_acc"] = correct / n_valid
         metrics["top5_acc"] = top5_correct / n_valid
 
@@ -55,6 +68,10 @@ def compute_batch_metrics(
             metrics["en_loss"] = en_loss
             metrics["en_ppl"] = _safe_ppl(en_loss) or 0.0
             metrics["en_acc"] = en_ok / n_en
+            en_bpb = _safe_bpb(en_loss, n_en, en_bytes or 0.0)
+            if en_bpb is not None:
+                metrics["en_bpb"] = en_bpb
+                metrics["en_bytes"] = float(en_bytes)
         if kn_mask.any():
             n_kn = int(kn_mask.sum().item())
             kn_loss = F.cross_entropy(logits[kn_mask], target_ids[kn_mask]).item()
@@ -63,6 +80,10 @@ def compute_batch_metrics(
             metrics["kn_loss"] = kn_loss
             metrics["kn_ppl"] = _safe_ppl(kn_loss) or 0.0
             metrics["kn_acc"] = kn_ok / n_kn
+            kn_bpb = _safe_bpb(kn_loss, n_kn, kn_bytes or 0.0)
+            if kn_bpb is not None:
+                metrics["kn_bpb"] = kn_bpb
+                metrics["kn_bytes"] = float(kn_bytes)
         return metrics
 
     # Routed variant
@@ -90,6 +111,10 @@ def compute_batch_metrics(
         metrics["en_loss"] = en_loss
         metrics["en_ppl"] = _safe_ppl(en_loss) or 0.0
         metrics["en_acc"] = en_correct / n_en
+        en_bpb = _safe_bpb(en_loss, n_en, en_bytes or 0.0)
+        if en_bpb is not None:
+            metrics["en_bpb"] = en_bpb
+            metrics["en_bytes"] = float(en_bytes)
         total_ce += en_loss * n_en
         total_correct += en_correct
         total_top5 += en_top5_ok
@@ -106,6 +131,10 @@ def compute_batch_metrics(
         metrics["kn_loss"] = kn_loss
         metrics["kn_ppl"] = _safe_ppl(kn_loss) or 0.0
         metrics["kn_acc"] = kn_correct / n_kn
+        kn_bpb = _safe_bpb(kn_loss, n_kn, kn_bytes or 0.0)
+        if kn_bpb is not None:
+            metrics["kn_bpb"] = kn_bpb
+            metrics["kn_bytes"] = float(kn_bytes)
         total_ce += kn_loss * n_kn
         total_correct += kn_correct
         total_top5 += kn_top5_ok
@@ -113,6 +142,10 @@ def compute_batch_metrics(
     lm_loss = total_ce / n_valid
     metrics["lm_loss"] = lm_loss
     metrics["ppl"] = _safe_ppl(lm_loss) or 0.0
+    bpb = _safe_bpb(lm_loss, n_valid, n_bytes or 0.0)
+    if bpb is not None:
+        metrics["bpb"] = bpb
+        metrics["n_bytes"] = float(n_bytes)
     metrics["token_acc"] = total_correct / n_valid
     metrics["top5_acc"] = total_top5 / n_valid
 
@@ -159,7 +192,16 @@ def evaluate_loader(model, loader, variant: str, device, max_batches: int | None
         attention_mask = batch["attention_mask"].to(device)
 
         outputs = model(input_ids, input_tags, attention_mask=attention_mask)
-        bm = compute_batch_metrics(variant, outputs, input_tags, target_ids, target_tags)
+        bm = compute_batch_metrics(
+            variant,
+            outputs,
+            input_tags,
+            target_ids,
+            target_tags,
+            n_bytes=batch.get("n_bytes"),
+            en_bytes=batch.get("en_bytes"),
+            kn_bytes=batch.get("kn_bytes"),
+        )
         if not bm:
             continue
 
@@ -167,6 +209,13 @@ def evaluate_loader(model, loader, variant: str, device, max_batches: int | None
         for k in ("lm_loss", "token_acc", "top5_acc", "router_acc", "router_mean_conf", "router_p_en", "router_p_kn"):
             if k in bm:
                 _add(k, bm[k], n_tok)
+
+        if "n_bytes" in bm:
+            totals["n_bytes"] = totals.get("n_bytes", 0.0) + bm["n_bytes"]
+        if "en_bytes" in bm:
+            totals["en_bytes"] = totals.get("en_bytes", 0.0) + bm["en_bytes"]
+        if "kn_bytes" in bm:
+            totals["kn_bytes"] = totals.get("kn_bytes", 0.0) + bm["kn_bytes"]
 
         if "en_tokens" in bm:
             _add("en_loss", bm["en_loss"], bm["en_tokens"])
@@ -180,13 +229,22 @@ def evaluate_loader(model, loader, variant: str, device, max_batches: int | None
     if was_training:
         model.train()
 
-    agg = {k: totals[k] / max(counts[k], 1.0) for k in totals}
+    agg = {k: totals[k] / max(counts[k], 1.0) for k in counts}
     if "lm_loss" in agg:
         agg["ppl"] = _safe_ppl(agg["lm_loss"]) or 0.0
+        bpb = _safe_bpb(agg["lm_loss"], counts.get("lm_loss", 0.0), totals.get("n_bytes", 0.0))
+        if bpb is not None:
+            agg["bpb"] = bpb
     if "en_loss" in agg:
         agg["en_ppl"] = _safe_ppl(agg["en_loss"]) or 0.0
+        en_bpb = _safe_bpb(agg["en_loss"], counts.get("en_loss", 0.0), totals.get("en_bytes", 0.0))
+        if en_bpb is not None:
+            agg["en_bpb"] = en_bpb
     if "kn_loss" in agg:
         agg["kn_ppl"] = _safe_ppl(agg["kn_loss"]) or 0.0
+        kn_bpb = _safe_bpb(agg["kn_loss"], counts.get("kn_loss", 0.0), totals.get("kn_bytes", 0.0))
+        if kn_bpb is not None:
+            agg["kn_bpb"] = kn_bpb
     agg["total_tokens"] = counts.get("lm_loss", 0.0)
     return agg
 
@@ -196,8 +254,8 @@ class MetricsLogger:
 
     CSV_FIELDS = [
         "timestamp", "run_name", "variant", "split", "epoch", "step",
-        "total_loss", "lm_loss", "router_loss", "ppl", "token_acc", "top5_acc",
-        "en_loss", "en_ppl", "en_acc", "kn_loss", "kn_ppl", "kn_acc",
+        "total_loss", "lm_loss", "router_loss", "ppl", "bpb", "token_acc", "top5_acc",
+        "en_loss", "en_ppl", "en_bpb", "en_acc", "kn_loss", "kn_ppl", "kn_bpb", "kn_acc",
         "router_acc", "switch_acc", "router_mean_conf", "router_p_en", "router_p_kn",
         "n_tokens", "tokens_per_sec", "lr", "grad_norm", "gpu_mem_mb", "elapsed_sec",
     ]
@@ -261,13 +319,16 @@ def print_comparison_table(summary_paths: list[str]) -> None:
         ("best_val_lm_loss", "Best Val Loss"),
         ("val_lm_loss", "Final Val Loss"),
         ("val_ppl", "Final Val PPL"),
+        ("val_bpb", "Final Val BPB"),
         ("val_token_acc", "Val Top-1 Acc"),
         ("val_top5_acc", "Val Top-5 Acc"),
         ("val_en_loss", "EN Val Loss"),
         ("val_en_ppl", "EN PPL"),
+        ("val_en_bpb", "EN BPB"),
         ("val_en_acc", "EN Val Acc"),
         ("val_kn_loss", "KN Val Loss"),
         ("val_kn_ppl", "KN PPL"),
+        ("val_kn_bpb", "KN BPB"),
         ("val_kn_acc", "KN Val Acc"),
         ("val_router_acc", "Router Acc"),
         ("val_switch_acc", "Switch Acc"),
